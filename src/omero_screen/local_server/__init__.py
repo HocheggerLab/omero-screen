@@ -48,6 +48,27 @@ def _run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
 
+#: Where to enable Docker for a WSL distribution.
+WSL_HINT = (
+    " On Windows, Docker Desktop must be running with this WSL distribution "
+    "enabled: Settings > Resources > WSL integration."
+)
+#: What to do when the user may not talk to the Docker daemon (Linux).
+PERMISSION_HINT = (
+    "Docker is running, but your user may not use it. Add yourself to the "
+    "docker group (sudo usermod -aG docker $USER), log out and in again, "
+    "and try again."
+)
+
+
+def on_wsl(version_file: Path = Path("/proc/version")) -> bool:
+    """Whether this is Linux under Windows (WSL)."""
+    try:
+        return "microsoft" in version_file.read_text().lower()
+    except OSError:
+        return False
+
+
 def compose_command() -> list[str]:
     """``docker compose`` if available, else ``docker-compose``.
 
@@ -63,7 +84,8 @@ def compose_command() -> list[str]:
         return ["docker-compose"]
     raise DockerError(
         "Docker is not installed. Install Docker Desktop (macOS, Windows "
-        "with WSL2) or Docker Engine (Linux), start it, and try again."
+        "with WSL2) or Docker Engine with the compose plugin (Linux), start "
+        "it, and try again." + (WSL_HINT if on_wsl() else "")
     )
 
 
@@ -74,11 +96,16 @@ def check_docker() -> None:
         DockerError: With what to do about it.
     """
     compose_command()
-    if _run(["docker", "info"]).returncode != 0:
-        raise DockerError(
-            "Docker is installed but not running. Start Docker Desktop (or "
-            "the Docker service) and try again."
-        )
+    result = _run(["docker", "info"])
+    if result.returncode == 0:
+        return
+    if "permission denied" in (result.stderr + result.stdout).lower():
+        raise DockerError(PERMISSION_HINT)
+    raise DockerError(
+        "Docker is installed but not running. Start Docker Desktop (or the "
+        "Docker service: sudo systemctl start docker) and try again."
+        + (WSL_HINT if on_wsl() else "")
+    )
 
 
 def compose(*args: str) -> subprocess.CompletedProcess[str]:

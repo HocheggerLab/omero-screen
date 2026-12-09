@@ -305,6 +305,10 @@ def test_a_bad_training_value_is_refused(fake: Path) -> None:
 
 DOCKER = """#!/bin/sh
 # Stub docker: `docker info` succeeds unless the daemon is "stopped".
+if [ "$1" = info ] && [ -f "$FAKE/docker-denied" ]; then
+    echo "permission denied while trying to connect to the Docker daemon socket" >&2
+    exit 1
+fi
 [ "$1" = info ] && [ -f "$FAKE/docker-stopped" ] && exit 1
 exit 0
 """
@@ -339,4 +343,15 @@ def test_local_server_with_docker_stopped_says_start_it(fake: Path) -> None:
     result = _run(fake, OMERO_SCREEN_LOCAL_SERVER="1")
     assert result.returncode != 0
     assert "Docker running" in result.stderr
+    assert not _home(fake).exists()
+
+
+def test_local_server_without_docker_permission_says_join_the_group(
+    fake: Path,
+) -> None:
+    _with_docker(fake)
+    (fake / "docker-denied").touch()
+    result = _run(fake, "--local-server")
+    assert result.returncode != 0
+    assert "usermod -aG docker" in result.stderr
     assert not _home(fake).exists()

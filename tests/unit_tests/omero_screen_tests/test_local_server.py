@@ -204,3 +204,36 @@ def test_start_adds_a_missing_service(
     monkeypatch.setattr(local_server, "port_open", lambda *a, **k: True)
     assert local_server.start() is True
     assert ["up", "-d"] in docker.compose_args()
+
+
+def test_docker_permission_denied_says_how_to_fix_it(
+    docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def info_denied(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+        if cmd[:2] == ["docker", "info"]:
+            return subprocess.CompletedProcess(
+                cmd, 1, "", "permission denied while trying to connect"
+            )
+        return docker(cmd)
+
+    monkeypatch.setattr(local_server, "_run", info_denied)
+    with pytest.raises(local_server.DockerError, match="usermod -aG docker"):
+        local_server.check_docker()
+
+
+def test_docker_not_running_on_wsl_points_at_docker_desktop(
+    docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    docker.daemon = False
+    monkeypatch.setattr(local_server, "on_wsl", lambda: True)
+    with pytest.raises(local_server.DockerError, match="WSL integration"):
+        local_server.check_docker()
+
+
+def test_on_wsl_reads_the_kernel_version(tmp_path: Path) -> None:
+    version = tmp_path / "version"
+    version.write_text("Linux version 5.15.153.1-microsoft-standard-WSL2")
+    assert local_server.on_wsl(version)
+    version.write_text("Linux version 6.8.0-49-generic")
+    assert not local_server.on_wsl(version)
+    assert not local_server.on_wsl(tmp_path / "missing")

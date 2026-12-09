@@ -111,10 +111,19 @@ LOCAL_SERVER="${OMERO_SCREEN_LOCAL_SERVER:-0}"
 case "$LOCAL_SERVER" in 0|1) ;; *) die "OMERO_SCREEN_LOCAL_SERVER must be 0 or 1" ;; esac
 # Check Docker before the long install, not after it.
 if [ "$LOCAL_SERVER" = 1 ]; then
+    wsl_hint=""
+    if grep -qi microsoft /proc/version 2>/dev/null; then
+        wsl_hint=" (Windows: Docker Desktop must be running, with this distribution enabled in Settings > Resources > WSL integration)"
+    fi
     command -v docker >/dev/null 2>&1 \
-        || die "--local-server needs Docker: install Docker Desktop (macOS; Windows with WSL2) or Docker Engine (Linux)"
-    docker info >/dev/null 2>&1 \
-        || die "--local-server needs Docker running: start Docker Desktop (or the Docker service) and run the installer again"
+        || die "--local-server needs Docker: install Docker Desktop (macOS; Windows with WSL2) or Docker Engine (Linux)$wsl_hint"
+    if ! docker_info=$(docker info 2>&1); then
+        case "$docker_info" in
+            *[Pp]ermission\ denied*)
+                die "--local-server: your user may not use Docker; run: sudo usermod -aG docker \$USER, log out and in, and run the installer again" ;;
+        esac
+        die "--local-server needs Docker running: start Docker Desktop (or: sudo systemctl start docker) and run the installer again$wsl_hint"
+    fi
 fi
 
 # Large wheels (torch, Qt) can take longer than uv's default 30 s through a
