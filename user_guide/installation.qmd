@@ -14,7 +14,7 @@ downloading.
 | analyse your plates on a Mac or Linux machine | [Quick install](#quick-install-macos-and-linux) |
 | do the same on Windows | [Windows (WSL2)](#windows) |
 | run jobs on an HPC cluster | [On an HPC cluster](#on-an-hpc-cluster) |
-| try OMERO-Screen without an OMERO account | [Try it locally](try-it.qmd), with a local OMERO server in Docker |
+| try OMERO-Screen without an OMERO account | [Try OMERO-Screen](../walkthrough/index.qmd), with a local OMERO server in Docker |
 | let Claude run OMERO-Screen for you | the quick install, then [the Claude skills](#quick-install-macos-and-linux) (step 5) |
 | change the code | [Developer install](#developer-install) |
 
@@ -127,7 +127,7 @@ Set these as environment variables before `sh`, for example
 | `OMERO_SCREEN_BIN` | link the commands here instead of uv's command directory; your `PATH` is then not changed |
 | `OMERO_SCREEN_NO_SETUP=1` | skip `omero-screen setup` and `doctor` at the end |
 | `OMERO_SCREEN_BRANCH` | install a branch instead of a release (for testing changes) |
-| `--local-server` (or `OMERO_SCREEN_LOCAL_SERVER=1`) | also start a local OMERO server in Docker for trying omero-screen on example data (see [Try it locally](try-it.qmd)); Docker must be running. It adds a `local` profile, and makes it the default only if you have no other |
+| `--local-server` (or `OMERO_SCREEN_LOCAL_SERVER=1`) | also start a local OMERO server in Docker for trying omero-screen on example data (see [Try OMERO-Screen](../walkthrough/index.qmd)); Docker must be running. It adds a `local` profile, and makes it the default only if you have no other |
 | `--no-training` (or `OMERO_SCREEN_TRAINING=0`) | leave out classifier training (`cellclass` and Weights & Biases), installed by default; e.g. `curl … \| sh -s -- --no-training`. An update keeps the choice |
 | `OMERO_SCREEN_HEADLESS` | `1`: install without the napari GUI; `0`: with it. By default the install is headless on an HPC cluster (SLURM present) or with glibc older than 2.34, and has the GUI elsewhere. An update keeps the choice of the install it replaces |
 | `UV_HTTP_TIMEOUT` | download timeout in seconds; the installer uses 300 unless you set it (uv's own 30 s is too short behind some proxies) |
@@ -159,7 +159,7 @@ on Windows runs on WSL2 anyway, so on Windows OMERO-Screen runs inside WSL2
    Ubuntu opens.
 2. In the Ubuntu window, run the [quick install](#quick-install-macos-and-linux)
    line.
-3. For [Try it locally](try-it.qmd), install
+3. For [Try OMERO-Screen](../walkthrough/index.qmd), install
    [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/)
    and turn on *Settings → Resources → WSL integration* for Ubuntu.
 
@@ -491,7 +491,7 @@ keychain. It is still read until you run `omero-screen setup` again, and
 ## Several OMERO servers: profiles
 
 One config can hold several servers, for example your institute's server and
-the [local test server](try-it.qmd). Each is a **profile**: a server and login
+the [local test server](../walkthrough/install.qmd). Each is a **profile**: a server and login
 with its own image cache and CellView database. Plate IDs are numbered per
 server, so plate 3651 on one server is a different plate on another, and their
 data must not mix.

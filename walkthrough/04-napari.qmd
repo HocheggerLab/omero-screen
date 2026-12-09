@@ -1,0 +1,28 @@
+---
+title: "4. Look at the cells"
+---
+
+Before trusting any numbers, look at the segmentation. napari shows the
+images from OMERO with the masks the pipeline made.
+
+<!-- VIDEO: step 4 — the Welldata widget -->
+
+```bash
+napari
+```
+
+1. Open **Plugins → Omero Screen Napari → Welldata Widget**.
+2. Enter your first plate ID, well `A1`, images `All`, and click **Enter**.
+3. Switch channels on and off in the layer list (bottom left), and toggle the
+   nucleus and cell mask layers.
+4. Load well `C1` (Cyclin A2 siRNA) and compare.
+
+**Done when** the mask outlines sit on the nuclei and cells, and the panel
+shows the cell line and siRNA of the well.
+
+::: {.callout-note}
+On Windows, napari opens in its own window through WSL; this needs Windows 11
+or a recent Windows 10 with WSLg (`wsl --update` in PowerShell).
+:::
+
+The [napari guide](../napari/) describes the other widgets.

@@ -1,0 +1,25 @@
+---
+title: "6. Train a classifier"
+---
+
+Some questions need more than intensities and shapes: is there a
+micronucleus next to this nucleus? cellclass trains a small neural network
+on labelled cell images; the pipeline then applies it to every cell.
+
+You do this in two parts. First you label a few cells yourself, to see how
+training data is made. Then you train a model on a larger set of labelled
+micronuclei that we provide, because a useful model needs thousands of
+examples.
+
+<!-- VIDEO: step 6a — labelling cells in napari -->
+
+## Label some cells
+
+<!-- TODO: steps for the Gallery and Training widgets on the demo plates. -->
+
+<!-- VIDEO: step 6b — training on the micronuclei set -->
+
+## Train on the micronuclei set
+
+<!-- TODO: download of the micronuclei dataset, cellclass train on CPU,
+cellclass extract, models publish, omero-screen <id> --inference. -->

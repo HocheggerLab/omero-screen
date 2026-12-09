@@ -110,7 +110,7 @@ keeps published results reproducible.
   hardware, OMERO credentials
 - [**Analyse your first plate**](user-guide/first-plate.html) — one continuous
   journey from a plate ID to a figure
-- [**Try it**](user-guide/try-it.html) — run it on your own machine
+- [**Try OMERO-Screen**](walkthrough/index.html) — the whole platform on your own machine, with example data
 - [**How it works**](user-guide/architecture.html) — the pipeline stages, the
   data model, and the six packages
 

@@ -1,0 +1,59 @@
+---
+title: "5. Make the figure"
+---
+
+CellView collects the single-cell data of many plates in one database, so
+you can analyse repeats together. You import the three plates, then open a
+notebook that plots the cell-cycle profile across the repeats.
+
+<!-- VIDEO: step 5 — CellView import and the cell-cycle notebook -->
+
+## Import the plates
+
+```bash
+cellview import plate 3672
+cellview import plate 3673
+cellview import plate 3674
+```
+
+Each import shows the project (*OmeroScreen demo*) and experiment
+(*OmeroScreen demo IF*) it found in OMERO and asks you to confirm: press
+Enter.
+
+Check what is in the database:
+
+```bash
+cellview projects
+cellview plate 3672
+```
+
+**Done when** `cellview plate` lists the two conditions (Scrm and CyclinA2)
+with their cell counts.
+
+## Plot the cell cycle
+
+```bash
+cellview explore 3672 3673 3674 --no-napari
+```
+
+This opens JupyterLab with a notebook for the three plates. It sets itself
+up from the data: the conditions are the plates' siRNA column, with Scrm as
+the control. Run all cells (**Run → Run All Cells**).
+
+**Done when** the first plot shows Cyclin A2-depleted cells piling up in
+G2/M (about 60% of cells, against about 10% for Scrm), with error bars from
+the three repeats.
+
+::: {.callout-note collapse="true"}
+## The same figure from your own Python code
+
+```python
+from cellview.api import cellview_load_data
+from omero_screen_plots import cellcycle_plot
+
+df, conditions = cellview_load_data(3672, 3673, 3674)
+fig, ax = cellcycle_plot(df, conditions=conditions)
+```
+
+The [plots documentation](../plots/) covers the other plot types.
+:::
