@@ -57,6 +57,7 @@ def test_default_argument_contract(parsed) -> None:
         "benchmark": False,
     }
     assert got["env"] == {
+        "profile": None,
         "env": None,
         "config": None,
         "stitch_config": None,
@@ -228,6 +229,7 @@ def test_representative_override_contract(parsed) -> None:
         ]
     )
     assert got["env"] == {
+        "profile": None,
         "env": None,
         "config": None,
         "stitch_config": None,
@@ -337,6 +339,7 @@ class TestTrackCorrect:
             monkeypatch.delenv(var, raising=False)
         with patch("omero_screen.config.configure_logging"):
             runner_module._apply_environment(
+                profile=None,
                 env=None,
                 config=None,
                 stitch_config=None,

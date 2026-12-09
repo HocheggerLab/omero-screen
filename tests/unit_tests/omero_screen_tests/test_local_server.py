@@ -112,45 +112,45 @@ def test_wait_until_ready_times_out() -> None:
 
 
 def test_cli_start_configures_a_fresh_install(docker: FakeDocker) -> None:
+    """With no config, `local` is the only profile and the default."""
     result = CliRunner().invoke(setup_cli.cli, ["server", "start"])
     assert result.exit_code == 0, result.output
     cfg = settings.load()
-    assert cfg.site == "local"
+    assert (cfg.profile, cfg.site) == ("local", "local")
     assert cfg.get("omero", "host") == "localhost"
     assert cfg.get("omero", "username") == "root"
     pw = Path(cfg.get("omero", "password_file"))
     assert pw.read_text() == "omero"
     assert pw.stat().st_mode & 0o777 == 0o600
+    assert cfg.get("paths", "cellview_db") == "~/.cellview/local.duckdb"
     assert "omero-screen test-data" in result.output
 
 
-def test_cli_start_keeps_an_existing_config(docker: FakeDocker) -> None:
+def test_cli_start_adds_local_beside_an_existing_config(
+    docker: FakeDocker,
+) -> None:
+    """A real server's config stays the default and keeps its data paths."""
     settings.write_user_config(
         {"site": "sussex", "omero": {"username": "ab123"}}
     )
     result = CliRunner().invoke(setup_cli.cli, ["server", "start"])
     assert result.exit_code == 0, result.output
-    assert settings.load().site == "sussex"
-    assert "--configure" in result.output
-
-
-def test_cli_start_configure_replaces_the_login_only(
-    docker: FakeDocker,
-) -> None:
-    settings.write_user_config(
-        {
-            "site": "sussex",
-            "omero": {"username": "ab123"},
-            "paths": {"cache": "/c"},
-        }
-    )
-    result = CliRunner().invoke(
-        setup_cli.cli, ["server", "start", "--configure"]
-    )
-    assert result.exit_code == 0, result.output
     cfg = settings.load()
-    assert (cfg.site, cfg.get("omero", "username")) == ("local", "root")
-    assert cfg.get("paths", "cache") == "/c"
+    assert (cfg.profile, cfg.get("omero", "username")) == ("sussex", "ab123")
+    assert cfg.get("paths", "cellview_db") == settings.DEFAULT_CELLVIEW_DB
+    assert cfg.get("paths", "cache") == settings.DEFAULT_CACHE
+    assert settings.load(profile="local").get("omero", "host") == "localhost"
+    assert "omero-screen use local" in result.output
+
+
+def test_cli_start_use_makes_local_the_default(docker: FakeDocker) -> None:
+    settings.write_user_config(
+        {"site": "sussex", "omero": {"username": "ab123"}}
+    )
+    result = CliRunner().invoke(setup_cli.cli, ["server", "start", "--use"])
+    assert result.exit_code == 0, result.output
+    assert settings.load().profile == "local"
+    assert settings.load(profile="sussex").get("omero", "username") == "ab123"
 
 
 def test_cli_reports_docker_errors_without_a_traceback(

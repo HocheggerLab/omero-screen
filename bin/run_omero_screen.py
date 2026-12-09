@@ -100,6 +100,14 @@ class ArgparseCompatCommand(click.Command):
 @click.version_option(package_name="omero-screen", prog_name="omero-screen")
 @click.argument("ids", metavar="ID...", nargs=-1, required=True, type=int)
 @click.option(
+    "--profile",
+    default=None,
+    help=(
+        "Profile (OMERO server) from your config to use instead of the "
+        "default; see `omero-screen profiles`."
+    ),
+)
+@click.option(
     "--env",
     default=None,
     help="Environment name (requires configuration file .env.{name}).",
@@ -302,6 +310,7 @@ class ArgparseCompatCommand(click.Command):
 )
 def cli(
     ids: tuple[int, ...],
+    profile: str | None,
     env: str | None,
     config: str | None,
     inference: tuple[str, ...],
@@ -336,6 +345,8 @@ def cli(
       omero-screen setup           configure the server, user and password
       omero-screen doctor          check the installation
       omero-screen config show     show the settings in effect
+      omero-screen profiles / use NAME   list / switch OMERO servers
+      omero-screen server start    run a local OMERO server in Docker
       omero-screen models pull SET / models publish MODEL.pt
       omero-screen self update     install the latest release
       omero-screen self uninstall  remove omero-screen
@@ -343,6 +354,7 @@ def cli(
     if track_correct and not track:
         raise click.UsageError("--track-correct requires --track.")
     _apply_environment(
+        profile=profile,
         env=env,
         config=config,
         stitch_config=stitch_config,
@@ -377,6 +389,7 @@ def cli(
 
 def _apply_environment(
     *,
+    profile: str | None,
     env: str | None,
     config: str | None,
     stitch_config: str | None,
@@ -402,6 +415,16 @@ def _apply_environment(
     """
     if env:
         os.environ["ENV"] = env
+    if profile:
+        # The default profile is applied when omero_screen is first imported
+        # (main() already did); swap it for the requested one.
+        from omero_screen.config import switch_profile
+        from omero_screen.settings import ConfigError
+
+        try:
+            switch_profile(profile)
+        except ConfigError as err:
+            raise click.ClickException(str(err)) from err
 
     # An explicit flag fails loudly on a bad path rather than silently
     # falling back to the built-in defaults; Click's exists=True does the
@@ -422,6 +445,7 @@ def _apply_environment(
         diagnose=verbose,
         log_file=log_file,
     )
+    _announce_server()
 
     if inference:
         os.environ["OMERO_SCREEN_INFERENCE_MODEL"] = ":".join(inference)
@@ -443,6 +467,32 @@ def _apply_environment(
         os.environ["OMERO_SCREEN_STITCH_STREAMING"] = (
             "1" if stream_stitch else "0"
         )
+
+
+def _announce_server() -> None:
+    """Say which OMERO server and profile this run uses, before it starts.
+
+    With several profiles, running against the wrong server is the easy
+    mistake; this line makes it visible.
+
+    Raises:
+        click.ClickException: If the chosen profile does not exist.
+    """
+    from loguru import logger
+
+    from omero_screen import settings
+
+    try:
+        cfg = settings.load()
+    except settings.ConfigError as err:
+        raise click.ClickException(str(err)) from err
+    host = os.environ.get("HOST", "?")
+    port = os.environ.get("OMERO_PORT", "4064")
+    where = f"OMERO server {host}:{port}"
+    if cfg.profile:
+        where += f" (profile {cfg.profile})"
+    logger.info(where)
+    click.echo(where, err=True)
 
 
 def _run(
@@ -483,14 +533,24 @@ def _run(
 
 
 #: Subcommands of ``omero-screen`` that are not a pipeline run.
-SETUP_COMMANDS = ("setup", "doctor", "config", "models", "server", "self")
+SETUP_COMMANDS = (
+    "setup",
+    "doctor",
+    "config",
+    "models",
+    "profiles",
+    "use",
+    "server",
+    "self",
+)
 
 
 def main() -> None:
     """Entry point for the ``omero-screen`` console script.
 
-    ``omero-screen setup | doctor | config | models | server | self`` configure, check,
-    update and uninstall the install and manage models;
+    ``omero-screen setup | doctor | config | models | profiles | use | server |
+    self`` configure, check, update and uninstall the install, manage models,
+    profiles and the local server;
     anything else is a pipeline run on plate or screen ids.
     """
     if len(sys.argv) > 1 and sys.argv[1] in SETUP_COMMANDS:

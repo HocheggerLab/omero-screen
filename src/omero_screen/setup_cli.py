@@ -31,6 +31,25 @@ def cli() -> None:
     """Configure omero-screen and check the installation."""
 
 
+def _use_profile(profile: str | None) -> None:
+    """Apply ``--profile`` (a no-op without it)."""
+    if profile is None:
+        return
+    from omero_screen.config import switch_profile
+
+    try:
+        switch_profile(profile)
+    except settings.ConfigError as err:
+        raise click.ClickException(str(err)) from err
+
+
+profile_option = click.option(
+    "--profile",
+    default=None,
+    help="Profile (server) to use instead of the default; see `omero-screen profiles`.",
+)
+
+
 # --- setup -------------------------------------------------------------------
 
 
@@ -115,7 +134,17 @@ def _choose_cache(
     is_flag=True,
     help="Do not test the login before saving.",
 )
+@click.option(
+    "--profile",
+    "profile_name",
+    default=None,
+    help=(
+        "Write this profile (one per OMERO server), keeping the others; "
+        "default: the active profile."
+    ),
+)
 def setup(
+    profile_name: str | None,
     site: str | None,
     host: str | None,
     username: str | None,
@@ -127,9 +156,14 @@ def setup(
     """Write the user config and the OMERO password file.
 
     Settings already in the user config that setup doesn't ask about are
-    kept.
+    kept. With ``--profile``, only that profile is written; the others stay.
     """
-    existing = settings.read_user_config()
+    user_config = settings.read_profiles()
+    try:
+        target = profile_name or settings.active_profile(user_config)
+    except settings.ConfigError:
+        target = None
+    existing = user_config.profiles.get(target, {}) if target else {}
     sites = settings.available_sites()
     if site is None:
         site = click.prompt(
@@ -189,8 +223,22 @@ def setup(
     if cache_dir:
         paths["cache"] = cache_dir
         data["paths"] = paths
-    path = settings.write_user_config(data)
-    click.echo(f"Wrote {path}. Next: omero-screen doctor")
+    if user_config.profiled or (
+        profile_name and profile_name != _flat_profile(user_config)
+    ):
+        assert target
+        path = settings.save_profile(target, data)
+        click.echo(
+            f"Wrote profile {target!r} in {path}. Next: omero-screen doctor"
+        )
+    else:
+        path = settings.write_user_config(data)
+        click.echo(f"Wrote {path}. Next: omero-screen doctor")
+
+
+def _flat_profile(user_config: settings.UserConfig) -> str | None:
+    """The name of a flat config's one profile (None if empty)."""
+    return next(iter(user_config.profiles), None)
 
 
 # --- doctor ------------------------------------------------------------------
@@ -239,8 +287,9 @@ def _check_config() -> Check:
     path = settings.user_config_path()
     cfg = settings.load()
     if path.exists():
+        where = f"profile: {cfg.profile}, " if cfg.profile else ""
         return Check(
-            "User config", True, f"{path} (site: {cfg.site or 'none'})"
+            "User config", True, f"{path} ({where}site: {cfg.site or 'none'})"
         )
     dev = os.environ.get("HOST") and os.environ.get("USERNAME")
     return Check(
@@ -408,13 +457,15 @@ def _check_update() -> Check:
 
 
 @cli.command()
+@profile_option
 @click.option(
     "--offline",
     is_flag=True,
     help="Skip the test connection to OMERO and the update check.",
 )
-def doctor(offline: bool) -> None:
+def doctor(offline: bool, profile: str | None) -> None:
     """Check the installation and configuration; explain any fix."""
+    _use_profile(profile)
     probes: list[Callable[[], Check | list[Check]]] = [
         _check_version,
         _check_python,
@@ -458,10 +509,14 @@ def config() -> None:
 
 
 @config.command("show")
-def config_show() -> None:
+@profile_option
+def config_show(profile: str | None) -> None:
     """Print the settings in effect and where each came from."""
+    _use_profile(profile)
     cfg = settings.load()
     click.echo(f"user config:  {cfg.user_file or 'none'}")
+    if cfg.profile:
+        click.echo(f"profile:      {cfg.profile}")
     click.echo(f"site profile: {cfg.site or 'none'}")
     click.echo("")
     rows = settings.describe(cfg)
@@ -477,6 +532,48 @@ def config_show() -> None:
     for table in ("segmentation", "features", "stitching"):
         if cfg.section(table):
             click.echo(f"[{table}] configured (site profile / user config)")
+
+
+# --- profiles ----------------------------------------------------------------
+
+
+@cli.command("profiles")
+def profiles_list() -> None:
+    """List the profiles (one per OMERO server); * marks the active one."""
+    user_config = settings.read_profiles()
+    if not user_config.profiles:
+        click.echo("No config yet. Run: omero-screen setup")
+        return
+    active = settings.active_profile(user_config)
+    for name in user_config.profiles:
+        values = settings.profile_values(user_config, name)
+        site = settings.load_site(values["site"]) if values.get("site") else {}
+        host = values.get("omero", {}).get("host") or site.get(
+            "omero", {}
+        ).get("host", "?")
+        mark = "*" if name == active else " "
+        default = " (default)" if name == user_config.default else ""
+        click.echo(f"{mark} {name:12} {host}{default}")
+    if os.environ.get(settings.PROFILE_ENV):
+        click.echo(f"(active from ${settings.PROFILE_ENV})")
+
+
+@cli.command("use")
+@click.argument("name")
+def use(name: str) -> None:
+    """Make profile NAME the default for every command.
+
+    For a single command, use --profile NAME (or $OMERO_SCREEN_PROFILE).
+    """
+    try:
+        settings.set_default_profile(name)
+    except settings.ConfigError as err:
+        raise click.ClickException(str(err)) from err
+    click.echo(f"Default profile: {name}")
+    if (env := os.environ.get(settings.PROFILE_ENV)) and env != name:
+        click.echo(
+            f"Note: ${settings.PROFILE_ENV}={env} still wins in this shell."
+        )
 
 
 # --- models ------------------------------------------------------------------
@@ -672,42 +769,43 @@ def _server_call(action: Callable[[], Any]) -> Any:
         raise click.ClickException(str(err)) from err
 
 
-def configure_local_server(force: bool = False) -> bool:
-    """Point the user config at the local server.
+def add_local_profile(make_default: bool | None = None) -> bool:
+    """Add (or refresh) the ``local`` profile for the local server.
 
-    An existing config is kept unless ``force``: it may hold a real
-    server's login.
+    Other profiles are kept. ``local`` becomes the default when asked, or
+    when there was no other profile.
 
     Returns:
-        True if the config was written.
+        Whether ``local`` is now the default profile.
     """
     from omero_screen import local_server
 
-    if settings.user_config_path().exists() and not force:
-        return False
-    existing = settings.read_user_config() if force else {}
+    user_config = settings.read_profiles()
+    others = [n for n in user_config.profiles if n != local_server.SITE]
+    if make_default is None:
+        make_default = not others
     password_file = settings.write_password_file(
         settings.config_dir() / "local-server-password", local_server.PASSWORD
     )
-    data: dict[str, Any] = {
-        k: v for k, v in existing.items() if k not in ("site", "omero")
-    }
-    data = {"site": local_server.SITE, **data}
+    data = dict(user_config.profiles.get(local_server.SITE, {}))
+    data["site"] = local_server.SITE
     data["omero"] = {
+        **data.get("omero", {}),
         "username": local_server.USERNAME,
         "password_file": str(password_file),
     }
-    settings.write_user_config(data)
-    return True
+    settings.save_profile(local_server.SITE, data, make_default=make_default)
+    return settings.read_profiles().default == local_server.SITE
 
 
 @server.command("start")
 @click.option(
-    "--configure/--no-configure",
+    "--use/--no-use",
+    "make_default",
     default=None,
     help=(
-        "Point your omero-screen config at this server (default: only if "
-        "you have no config yet)."
+        "Make the `local` profile the default (default: only if you have "
+        "no other profile)."
     ),
 )
 @click.option(
@@ -717,8 +815,11 @@ def configure_local_server(force: bool = False) -> bool:
     show_default=True,
     help="Seconds to wait for OMERO to accept a login.",
 )
-def server_start(configure: bool | None, timeout: float) -> None:
-    """Start the server; the first start downloads ~1.5 GB of images."""
+def server_start(make_default: bool | None, timeout: float) -> None:
+    """Start the server; the first start downloads ~1.5 GB of images.
+
+    Adds a `local` profile to your config; other profiles are kept.
+    """
     from omero_screen import local_server
 
     click.echo(
@@ -735,17 +836,18 @@ def server_start(configure: bool | None, timeout: float) -> None:
         f"{local_server.WEB_URL} (login {local_server.USERNAME} / "
         f"{local_server.PASSWORD})."
     )
-    if configure is not False:
-        if configure_local_server(force=bool(configure)):
-            click.echo(
-                f"Wrote {settings.user_config_path()}: omero-screen now uses this server."
-            )
-        elif configure is None:
-            click.echo(
-                f"Kept your config ({settings.user_config_path()}). To use the "
-                "local server: omero-screen server start --configure"
-            )
-    click.echo("Next: omero-screen test-data")
+    if add_local_profile(make_default):
+        click.echo(
+            "Profile `local` is the default: omero-screen uses this server."
+        )
+        click.echo("Next: omero-screen test-data")
+    else:
+        default = settings.read_profiles().default
+        click.echo(
+            f"Added profile `local`; your default is still `{default}`. Use "
+            "the local server with --profile local, or switch: omero-screen use local"
+        )
+        click.echo("Next: omero-screen test-data --profile local")
 
 
 @server.command("stop")

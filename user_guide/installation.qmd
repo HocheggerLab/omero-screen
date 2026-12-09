@@ -127,6 +127,7 @@ Set these as environment variables before `sh`, for example
 | `OMERO_SCREEN_BIN` | link the commands here instead of uv's command directory; your `PATH` is then not changed |
 | `OMERO_SCREEN_NO_SETUP=1` | skip `omero-screen setup` and `doctor` at the end |
 | `OMERO_SCREEN_BRANCH` | install a branch instead of a release (for testing changes) |
+| `--local-server` (or `OMERO_SCREEN_LOCAL_SERVER=1`) | also start a local OMERO server in Docker for trying omero-screen on example data (see [Try it locally](try-it.qmd)); Docker must be running. It adds a `local` profile, and makes it the default only if you have no other |
 | `--no-training` (or `OMERO_SCREEN_TRAINING=0`) | leave out classifier training (`cellclass` and Weights & Biases), installed by default; e.g. `curl … \| sh -s -- --no-training`. An update keeps the choice |
 | `OMERO_SCREEN_HEADLESS` | `1`: install without the napari GUI; `0`: with it. By default the install is headless on an HPC cluster (SLURM present) or with glibc older than 2.34, and has the GUI elsewhere. An update keeps the choice of the install it replaces |
 | `UV_HTTP_TIMEOUT` | download timeout in seconds; the installer uses 300 unless you set it (uv's own 30 s is too short behind some proxies) |
@@ -486,6 +487,45 @@ Setups made before the password file kept the password in the system
 keychain. It is still read until you run `omero-screen setup` again, and
 `doctor` warns about it; after that you can delete the old entry with
 `security delete-generic-password -s omero-screen` (macOS).
+
+## Several OMERO servers: profiles
+
+One config can hold several servers, for example your institute's server and
+the [local test server](try-it.qmd). Each is a **profile**: a server and login
+with its own image cache and CellView database. Plate IDs are numbered per
+server, so plate 3651 on one server is a different plate on another, and their
+data must not mix.
+
+```bash
+omero-screen profiles                 # list them; * marks the active one
+omero-screen use local                # make `local` the default
+omero-screen 3651 --profile local     # one command on another server
+cellview --profile local projects
+OMERO_SCREEN_PROFILE=local napari     # napari and scripts: the variable
+```
+
+`omero-screen setup --profile <name>` adds or changes one profile and keeps
+the others; `omero-screen server start` adds `local`. Every pipeline run
+prints the server and profile it uses. A profile that sets no paths gets
+`~/omero-cache/<name>` and `~/.cellview/<name>.duckdb`; your first profile
+keeps the paths it had. In the file:
+
+```toml
+default = "sussex"
+
+[profiles.sussex]
+site = "sussex"
+[profiles.sussex.omero]
+username = "ab123"
+
+[profiles.local]
+site = "local"
+[profiles.local.omero]
+username = "root"
+```
+
+Tables outside `[profiles]` (e.g. `[env]`) apply to every profile. A config
+without `[profiles]` is a single profile, as before.
 
 ## Working in another user's screens
 

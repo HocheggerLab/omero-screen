@@ -198,14 +198,40 @@ def set_env_vars() -> None:
     _apply_user_settings()
 
 
+#: What the user config last set, so switch_profile() can undo it.
+_PROFILE_APPLIED: dict[str, str] = {}
+
+
 def _apply_user_settings() -> None:
     """Fill unset variables from the site profile and user config."""
     from omero_screen import settings
 
     try:
-        settings.apply()
+        _PROFILE_APPLIED.update(settings.apply())
     except (settings.ConfigError, OSError, ValueError) as err:
         _loguru_logger.warning(f"Ignoring the omero-screen user config: {err}")
+
+
+def switch_profile(name: str) -> None:
+    """Use profile ``name`` of the user config in place of the current one.
+
+    Package imports apply the default profile before a CLI has parsed
+    ``--profile``; the variables that load set are removed first, so the
+    new profile's server, cache and database replace them. Variables set
+    from elsewhere (the shell, a ``.env`` file) are left alone and still win.
+
+    Raises:
+        omero_screen.settings.ConfigError: If there is no such profile.
+    """
+    from omero_screen import settings
+
+    settings.load(profile=name)  # raise now for an unknown profile
+    for var, value in _PROFILE_APPLIED.items():
+        if os.environ.get(var) == value:
+            del os.environ[var]
+    _PROFILE_APPLIED.clear()
+    os.environ[settings.PROFILE_ENV] = name
+    _apply_user_settings()
 
 
 # Third-party loggers we keep quiet (their records are intercepted into loguru).
