@@ -180,3 +180,124 @@ def test_cli_needs_the_local_server(
     assert result.exit_code == 1
     assert "omero-screen server start" in result.output
     assert "Traceback" not in result.output
+
+
+class _Obj:
+    """Minimal stand-in for an OMERO wrapper."""
+
+    def __init__(self, oid: int, name: str, children=(), parents=()) -> None:  # noqa: ANN001
+        self.oid, self.name = oid, name
+        self.children, self.parents = list(children), list(parents)
+
+    def getId(self) -> int:  # noqa: N802
+        return self.oid
+
+    def getName(self) -> str:  # noqa: N802
+        return self.name
+
+    def listChildren(self) -> list["_Obj"]:  # noqa: N802
+        return self.children
+
+    def listParents(self) -> list["_Obj"]:  # noqa: N802
+        return self.parents
+
+
+class _Conn:
+    def __init__(self, screens: list[_Obj], datasets: list[_Obj]) -> None:
+        self.screens, self.datasets = screens, datasets
+        self.deleted: list[tuple[str, list[int]]] = []
+
+    def getObjects(self, kind: str, attributes: dict[str, str]) -> list[_Obj]:  # noqa: N802
+        pool = self.screens if kind == "Screen" else self.datasets
+        return [o for o in pool if o.getName() == attributes["name"]]
+
+    def deleteObjects(self, kind: str, ids: list[int], **kwargs: Any) -> None:  # noqa: N802
+        self.deleted.append((kind, ids))
+
+
+def _demo_server() -> _Conn:
+    screens_project = _Obj(1, "Screens")
+    other_project = _Obj(2, "Mine")
+    screen = _Obj(
+        10,
+        test_data.SCREEN_NAME,
+        [_Obj(101, "rep1"), _Obj(102, "rep2"), _Obj(103, "4i")],
+    )
+    datasets = [
+        _Obj(201, "101", parents=[screens_project]),
+        _Obj(202, "102", parents=[other_project]),
+    ]
+    return _Conn(
+        [_Obj(11, "Another screen", [_Obj(104, "rep1")]), screen], datasets
+    )
+
+
+def test_find_demo_only_takes_plates_in_the_demo_screen() -> None:
+    demo = test_data.find_demo(_demo_server())
+    assert demo.plates == {101: "rep1", 102: "rep2", 103: "4i"}
+    assert demo.datasets == [201]  # not the user's dataset in another project
+    assert demo.screens == [10]
+
+
+def test_find_demo_by_name_keeps_a_screen_that_is_not_emptied() -> None:
+    demo = test_data.find_demo(_demo_server(), ["rep1", "rep2"])
+    assert set(demo.plates) == {101, 102}
+    assert demo.screens == []
+
+
+def test_delete_demo_deletes_plates_then_datasets_then_screens() -> None:
+    conn = _demo_server()
+    test_data.delete_demo(conn, test_data.find_demo(conn))
+    assert conn.deleted == [
+        ("Plate", [101, 102, 103]),
+        ("Dataset", [201]),
+        ("Screen", [10]),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("host", "port", "local"),
+    [
+        ("localhost", None, True),
+        ("127.0.0.1", "4064", True),
+        ("ome2.example.org", None, False),
+        ("127.0.0.2", "4064", False),
+        ("localhost", "4065", False),
+    ],
+)
+def test_caches_are_cleared_only_for_the_local_server(
+    monkeypatch: pytest.MonkeyPatch, host: str, port: str | None, local: bool
+) -> None:
+    monkeypatch.setenv("HOST", host)
+    if port is None:
+        monkeypatch.delenv("OMERO_PORT", raising=False)
+    else:
+        monkeypatch.setenv("OMERO_PORT", port)
+    assert test_data.settings_target_local_server() is local
+
+
+def test_clear_cache_removes_only_the_given_plates(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("OMERO_SCREEN_CACHE_PATH", str(tmp_path))
+    zarr = tmp_path / "zarr"
+    for name in ("plate_7.zarr", "plate_7.corrections", "plate_8.zarr"):
+        (zarr / name).mkdir(parents=True)
+    test_data.clear_cache([7])
+    assert sorted(p.name for p in zarr.iterdir()) == ["plate_8.zarr"]
+
+
+def test_cli_remove_with_nothing_to_remove(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import contextmanager
+
+    @contextmanager
+    def empty_server():  # noqa: ANN202
+        yield _Conn([], [])
+
+    monkeypatch.setattr(setup_cli, "_require_local_server", lambda: None)
+    monkeypatch.setattr(test_data, "connect", empty_server)
+    result = CliRunner().invoke(setup_cli.cli, ["test-data", "--remove"])
+    assert result.exit_code == 0, result.output
+    assert "No example plates" in result.output

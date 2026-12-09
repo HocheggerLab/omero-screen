@@ -982,6 +982,58 @@ def _download_bundles(remotes: list[Any]) -> list[Path]:
             raise click.ClickException(str(err)) from err
 
 
+def _remove_test_data(chosen: list[Any], yes: bool) -> None:
+    """``test-data --remove``: delete demo plates and what was made from them."""
+    from omero_screen import local_server, test_data
+    from omero_screen.config import switch_profile
+
+    _require_local_server()
+    names = (
+        [test_data.plate_name(b) for ds in chosen for b in ds.bundles]
+        if chosen
+        else None
+    )
+    with test_data.connect() as conn:
+        demo = test_data.find_demo(conn, names)
+        if not demo.plates:
+            click.echo(
+                f"No example plates in screen '{test_data.SCREEN_NAME}' to remove."
+            )
+            return
+        click.echo(
+            f"On the local server ({local_server.HOST}:{local_server.PORT}), "
+            "this deletes:"
+        )
+        for plate_id, name in sorted(demo.plates.items()):
+            click.echo(f"  plate {plate_id:>6}  {name}")
+        if demo.datasets:
+            click.echo(
+                f"  {len(demo.datasets)} pipeline dataset(s) in project Screens"
+            )
+        click.echo("  and their zarr cache and CellView rows (profile local).")
+        if not yes:
+            click.confirm("Delete them?", abort=True)
+        test_data.delete_demo(conn, demo)
+    if local_server.SITE in settings.read_profiles().profiles:
+        switch_profile(local_server.SITE)
+        # A .env or exported variable can override the profile; plate IDs
+        # repeat across servers, so only clear caches that are the local
+        # server's.
+        if test_data.settings_target_local_server():
+            test_data.clear_cache(demo.plates)
+            test_data.clear_cellview(demo.plates)
+        else:
+            click.echo(
+                "Kept the zarr cache and CellView rows: the settings in effect "
+                "point at another OMERO server (check .env / environment)."
+            )
+    click.echo(
+        f"Removed {len(demo.plates)} plate(s). Load them again with "
+        "omero-screen test-data "
+        + (" ".join(f"--{ds.name}" for ds in chosen) if chosen else "--if")
+    )
+
+
 @cli.command("test-data")
 @click.option(
     "--if", "if_", is_flag=True, help="Immunofluorescence screen (3 plates)."
@@ -990,13 +1042,29 @@ def _download_bundles(remotes: list[Any]) -> list[Path]:
     "--4i", "four_i", is_flag=True, help="4i plate, two staining rounds."
 )
 @click.option("--track", is_flag=True, help="Live-cell tracking plate.")
-def test_data_cmd(if_: bool, four_i: bool, track: bool) -> None:
+@click.option(
+    "--remove",
+    is_flag=True,
+    help=(
+        "Delete the example plates (those of the flags given, else all) "
+        "and their results, to start again."
+    ),
+)
+@click.option("--yes", is_flag=True, help="With --remove: do not ask first.")
+def test_data_cmd(
+    if_: bool, four_i: bool, track: bool, remove: bool, yes: bool
+) -> None:
     """Load example plates from Zenodo into the local OMERO server.
 
     Without a flag, lists the datasets and their sizes. Downloads are kept
     in ~/.cache/omero-screen/test-data, so a re-run does not fetch them
     again; plates already on the server are skipped. Needs the local server
     (omero-screen server start).
+
+    --remove deletes example plates again: only plates in the screen
+    "OmeroScreen demo" on the local server, never another server, together
+    with the pipeline's datasets for them, their zarr cache and their
+    CellView rows (of the `local` profile).
     """
     from omero_screen import local_server, test_data
 
@@ -1005,6 +1073,9 @@ def test_data_cmd(if_: bool, four_i: bool, track: bool) -> None:
         for name, flag in (("if", if_), ("4i", four_i), ("track", track))
         if flag
     ]
+    if remove:
+        _remove_test_data(chosen, yes)
+        return
     if not chosen:
         _list_datasets()
         return

@@ -390,3 +390,131 @@ def disk_free(path: Path) -> int:
     """Free bytes on the file system holding ``path``."""
     path.mkdir(parents=True, exist_ok=True)
     return shutil.disk_usage(path).free
+
+
+# --- removal ------------------------------------------------------------------
+
+
+@dataclass
+class DemoPlates:
+    """What :func:`find_demo` found on the local server for removal.
+
+    Attributes:
+        plates: ``{plate ID: name}`` of the demo plates to remove.
+        datasets: IDs of the pipeline's per-plate datasets (masks,
+            flatfields) in the "Screens" project, named by plate ID.
+        screens: IDs of demo screens left empty once the plates are gone.
+    """
+
+    plates: dict[int, str]
+    datasets: list[int]
+    screens: list[int]
+
+
+def find_demo(conn: Any, names: Iterable[str] | None = None) -> DemoPlates:
+    """The demo plates (all, or those named), their datasets and screens.
+
+    Only plates inside the screen :data:`SCREEN_NAME` are considered.
+    """
+    wanted = set(names) if names is not None else None
+    plates: dict[int, str] = {}
+    screens = []
+    for screen in conn.getObjects("Screen", attributes={"name": SCREEN_NAME}):
+        children = list(screen.listChildren())
+        chosen = [
+            p for p in children if wanted is None or p.getName() in wanted
+        ]
+        plates.update({p.getId(): p.getName() for p in chosen})
+        if len(chosen) == len(children):
+            screens.append(screen.getId())
+    datasets = [
+        dataset.getId()
+        for plate_id in plates
+        for dataset in conn.getObjects(
+            "Dataset", attributes={"name": str(plate_id)}
+        )
+        if any(p.getName() == "Screens" for p in dataset.listParents())
+    ]
+    return DemoPlates(plates, datasets, screens)
+
+
+def delete_demo(conn: Any, demo: DemoPlates) -> None:
+    """Delete the plates (images, results, attachments), datasets, screens."""
+    for kind, ids in (
+        ("Plate", list(demo.plates)),
+        ("Dataset", demo.datasets),
+        ("Screen", demo.screens),
+    ):
+        if ids:
+            conn.deleteObjects(
+                kind, ids, deleteAnns=True, deleteChildren=True, wait=True
+            )
+
+
+def settings_target_local_server() -> bool:
+    """Whether the OMERO host and port in effect are the local server's."""
+    import os
+
+    host = os.environ.get("HOST", "")
+    port = os.environ.get("OMERO_PORT") or str(local_server.PORT)
+    return host in {"localhost", "127.0.0.1"} and port == str(
+        local_server.PORT
+    )
+
+
+def cache_root() -> Path:
+    """The cache root of the active profile (``OMERO_SCREEN_CACHE_PATH``)."""
+    import os
+
+    return Path(
+        os.environ.get("OMERO_SCREEN_CACHE_PATH")
+        or Path.home() / "omero-cache"
+    ).expanduser()
+
+
+def clear_cache(plate_ids: Iterable[int]) -> list[Path]:
+    """Delete the plates' zarr stores; return what was removed.
+
+    With napari installed, eviction also drops the cache registry entries.
+    """
+    try:
+        from omero_screen_napari.zarr_cache.eviction import evict_plate
+    except ImportError:
+        evict_plate = None
+    removed = []
+    zarr = cache_root() / "zarr"
+    for plate_id in plate_ids:
+        if evict_plate is not None:
+            evict_plate(plate_id)
+        for suffix in (".zarr", ".zarr.tmp", ".corrections"):
+            path = zarr / f"plate_{plate_id}{suffix}"
+            if path.exists():
+                shutil.rmtree(path, ignore_errors=True)
+                removed.append(path)
+    return removed
+
+
+def clear_cellview(plate_ids: Iterable[int]) -> Path | None:
+    """Delete the plates from the active profile's CellView database.
+
+    Returns:
+        The database path, or None when there is no database yet.
+    """
+    import os
+
+    path = os.environ.get("DATABASE_PATH")
+    db_path = Path(path).expanduser() if path else None
+    if db_path is None or not db_path.exists():
+        return None
+    from cellview.db.clean_up import clean_up_db, del_measurements_by_plate_id
+    from cellview.db.db import CellViewDB
+
+    db = CellViewDB(db_path)
+    conn = db.connect()
+    try:
+        for plate_id in plate_ids:
+            del_measurements_by_plate_id(db, conn, plate_id)
+        clean_up_db(db, conn)
+    finally:
+        conn.close()
+    return db_path
