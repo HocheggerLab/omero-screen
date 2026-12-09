@@ -997,7 +997,8 @@ def _remove_test_data(chosen: list[Any], yes: bool) -> None:
         demo = test_data.find_demo(conn, names)
         if not demo.plates:
             click.echo(
-                f"No example plates in screen '{test_data.SCREEN_NAME}' to remove."
+                "No example plates to remove (they live in the screens "
+                f"{', '.join(test_data.DEMO_SCREENS)})."
             )
             return
         click.echo(
@@ -1027,10 +1028,15 @@ def _remove_test_data(chosen: list[Any], yes: bool) -> None:
                 "Kept the zarr cache and CellView rows: the settings in effect "
                 "point at another OMERO server (check .env / environment)."
             )
+    removed = set(demo.plates.values())
+    flags = [
+        f"--{ds.name}"
+        for ds in test_data.DATASETS.values()
+        if removed & {test_data.plate_name(b) for b in ds.bundles}
+    ]
     click.echo(
         f"Removed {len(demo.plates)} plate(s). Load them again with "
-        "omero-screen test-data "
-        + (" ".join(f"--{ds.name}" for ds in chosen) if chosen else "--if")
+        f"omero-screen test-data {' '.join(flags)}"
     )
 
 
@@ -1102,6 +1108,7 @@ def test_data_cmd(
     except test_data.TestDataError as err:
         raise click.ClickException(str(err)) from err
     bundles = [b for ds in chosen for b in ds.bundles]
+    screen_of = {b: ds.screen for ds in chosen for b in ds.bundles}
     missing = [b for b in bundles if b not in files]
     if missing:
         raise click.ClickException(
@@ -1137,7 +1144,7 @@ def test_data_cmd(
                             f"Importing {name} ({index}/{len(paths)}, a few "
                             "minutes each) ..."
                         )
-                        test_data.import_plate(plate_dir)
+                        test_data.import_plate(plate_dir, screen_of[path.name])
                     with test_data.connect() as conn:
                         plate = test_data.find_plate(conn, name)
                         if plate is None:
@@ -1153,13 +1160,17 @@ def test_data_cmd(
                 raise click.ClickException(str(err)) from err
             click.echo(f"Loaded {name} (ID {loaded[name]})")
 
+    with test_data.connect() as conn:
+        for ds in chosen:
+            test_data.tag_screen(conn, ds.screen)
     click.echo(
-        f"\nPlates in screen '{test_data.SCREEN_NAME}' "
-        f"(browse: {local_server.WEB_URL}, login {local_server.USERNAME} / "
-        f"{local_server.PASSWORD}):"
+        f"\nBrowse the plates at {local_server.WEB_URL} (login "
+        f"{local_server.USERNAME} / {local_server.PASSWORD}):"
     )
-    for name in (test_data.plate_name(b) for b in bundles):
-        click.echo(f"  {loaded[name]:>6}  {name}")
+    for ds in chosen:
+        click.echo(f"  Screen '{ds.screen}'")
+        for name in (test_data.plate_name(b) for b in ds.bundles):
+            click.echo(f"    {loaded[name]:>6}  {name}")
     flag = (
         ""
         if settings.read_profiles().default == local_server.SITE

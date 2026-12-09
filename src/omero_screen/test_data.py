@@ -15,7 +15,8 @@ plate's ``<plate>/metadata.xlsx``. Loading a dataset:
    there, so the host needs no Java or OMERO CLI;
 4. attaches ``metadata.xlsx`` to the plate.
 
-Plates already in the screen :data:`SCREEN_NAME` (matched by name) are not
+Each dataset has its own screen (:attr:`Dataset.screen`), tagged
+:data:`PROJECT_TAG`. Plates already in a demo screen (matched by name) are not
 imported again.
 """
 
@@ -44,8 +45,9 @@ LATEST_URL = f"https://zenodo.org/api/records/{CONCEPT_RECORD}/versions/latest"
 CONCEPT_DOI = f"10.5281/zenodo.{CONCEPT_RECORD}"
 #: The omero-screen documentation.
 DOCS_URL = "https://hocheggerlab.github.io/omero-screen/"
-#: Screen the plates are imported into.
-SCREEN_NAME = "OmeroScreen demo"
+#: Tag on each demo screen: CellView reads it as the project, and the screen
+#: name as the experiment, so ``cellview import plate`` needs no typing.
+PROJECT_TAG = "OmeroScreen demo"
 #: Where bundles are unpacked inside the server container.
 CONTAINER_DIR = "/tmp/omero-screen-test-data"
 #: The OMERO CLI inside the server container.
@@ -67,11 +69,13 @@ class Dataset:
         name: The CLI flag without dashes (``if``, ``4i``, ``track``).
         title: One-line description.
         bundles: Zip file names on Zenodo, one plate each.
+        screen: The OMERO screen the plates go into (a CellView experiment).
     """
 
     name: str
     title: str
     bundles: tuple[str, ...]
+    screen: str
 
 
 DATASETS: dict[str, Dataset] = {
@@ -86,6 +90,7 @@ DATASETS: dict[str, Dataset] = {
                 "260508_RPEWT_Omero_siRNA_rep2.zip",
                 "260508_RPEWT_Omero_siRNA_rep3.zip",
             ),
+            "OmeroScreen demo IF",
         ),
         Dataset(
             "4i",
@@ -95,10 +100,19 @@ DATASETS: dict[str, Dataset] = {
                 "260515_RPEWT_siPPPase_4i_Y15Cdk1_Tub_rep1.zip",
                 "260515_RPEWT_siPPPase_4i_CycA_H2AX_rep1.zip",
             ),
+            "OmeroScreen demo 4i",
         ),
-        Dataset("track", "Live-cell tracking: a short timelapse", ()),
+        Dataset(
+            "track",
+            "Live-cell tracking: a short timelapse",
+            (),
+            "OmeroScreen demo tracking",
+        ),
     )
 }
+
+#: Every demo screen; only plates in these count as example data.
+DEMO_SCREENS: tuple[str, ...] = tuple(d.screen for d in DATASETS.values())
 
 
 @dataclass(frozen=True)
@@ -298,11 +312,11 @@ def _docker(*args: str) -> str:
     return result.stdout
 
 
-def import_plate(plate_dir: Path) -> None:
+def import_plate(plate_dir: Path, screen: str) -> None:
     """Import a plate directory into the local server, inside the container.
 
-    The plate goes into the screen :data:`SCREEN_NAME` (created if needed)
-    and is named after the directory.
+    The plate goes into ``screen`` (created if needed) and is named after
+    the directory.
     """
     name = plate_dir.name
     inside = f"{CONTAINER_DIR}/{name}"
@@ -322,7 +336,7 @@ def import_plate(plate_dir: Path) -> None:
             "-w",
             local_server.PASSWORD,
             "-T",
-            f"Screen:name:{SCREEN_NAME}",
+            f"Screen:name:{screen}",
             "-n",
             name,
             "--no-upgrade-check",
@@ -355,21 +369,49 @@ def connect() -> Generator[Any]:
         conn.close()
 
 
-def find_plate(conn: Any, name: str) -> Any | None:
-    """The plate named ``name`` in the screen :data:`SCREEN_NAME`.
+def demo_screens(conn: Any) -> list[Any]:
+    """The demo screens on the server (see :data:`DEMO_SCREENS`)."""
+    return [
+        screen
+        for name in DEMO_SCREENS
+        for screen in conn.getObjects("Screen", attributes={"name": name})
+    ]
 
-    Plates outside that screen do not count, so copies imported by hand are
-    left alone. With several matches, the newest wins.
+
+def find_plate(conn: Any, name: str) -> Any | None:
+    """The plate named ``name`` in a demo screen.
+
+    Plates outside those screens do not count, so copies imported by hand
+    are left alone. With several matches, the newest wins.
     """
     plates = [
         plate
-        for screen in conn.getObjects(
-            "Screen", attributes={"name": SCREEN_NAME}
-        )
+        for screen in demo_screens(conn)
         for plate in screen.listChildren()
         if plate.getName() == name
     ]
     return max(plates, key=lambda p: p.getId()) if plates else None
+
+
+def tag_screen(conn: Any, screen_name: str) -> None:
+    """Give the screen the tag :data:`PROJECT_TAG`, unless it has it."""
+    from omero.gateway import TagAnnotationWrapper
+
+    for screen in conn.getObjects("Screen", attributes={"name": screen_name}):
+        tags = [
+            ann.getValue()
+            for ann in screen.listAnnotations()
+            if isinstance(ann, TagAnnotationWrapper)
+        ]
+        if PROJECT_TAG in tags:
+            continue
+        group = screen.getDetails().getGroup().getId()
+        conn.SERVICE_OPTS.setOmeroGroup(str(group))
+        tag = TagAnnotationWrapper(conn)
+        tag.setValue(PROJECT_TAG)
+        tag.save()
+        screen.linkAnnotation(tag)
+        conn.SERVICE_OPTS.setOmeroGroup("-1")
 
 
 def has_metadata(plate: Any) -> bool:
@@ -392,6 +434,7 @@ def attach_metadata(conn: Any, plate: Any, path: Path) -> None:
         ),
     )
     plate.linkAnnotation(ann)
+    conn.SERVICE_OPTS.setOmeroGroup("-1")
 
 
 def free_space_needed(remotes: Iterable[RemoteFile]) -> int:
@@ -438,12 +481,12 @@ class DemoPlates:
 def find_demo(conn: Any, names: Iterable[str] | None = None) -> DemoPlates:
     """The demo plates (all, or those named), their datasets and screens.
 
-    Only plates inside the screen :data:`SCREEN_NAME` are considered.
+    Only plates inside the demo screens are considered.
     """
     wanted = set(names) if names is not None else None
     plates: dict[int, str] = {}
     screens = []
-    for screen in conn.getObjects("Screen", attributes={"name": SCREEN_NAME}):
+    for screen in demo_screens(conn):
         children = list(screen.listChildren())
         chosen = [
             p for p in children if wanted is None or p.getName() in wanted

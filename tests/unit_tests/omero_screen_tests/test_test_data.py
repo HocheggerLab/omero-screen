@@ -207,7 +207,9 @@ class _Conn:
         self.screens, self.datasets = screens, datasets
         self.deleted: list[tuple[str, list[int]]] = []
 
-    def getObjects(self, kind: str, attributes: dict[str, str]) -> list[_Obj]:  # noqa: N802
+    def getObjects(  # noqa: N802
+        self, kind: str, attributes: dict[str, str]
+    ) -> list[_Obj]:
         pool = self.screens if kind == "Screen" else self.datasets
         return [o for o in pool if o.getName() == attributes["name"]]
 
@@ -220,7 +222,7 @@ def _demo_server() -> _Conn:
     other_project = _Obj(2, "Mine")
     screen = _Obj(
         10,
-        test_data.SCREEN_NAME,
+        test_data.DATASETS["if"].screen,
         [_Obj(101, "rep1"), _Obj(102, "rep2"), _Obj(103, "4i")],
     )
     datasets = [
@@ -311,3 +313,9 @@ def test_next_steps_per_dataset() -> None:
     steps = test_data.next_steps("4i", [5, 6])
     assert steps[:2] == ["omero-screen 5 --stitch", "omero-screen 6 --stitch"]
     assert "cyclic_if" in steps[2]
+
+
+def test_each_dataset_has_its_own_demo_screen() -> None:
+    screens = [ds.screen for ds in test_data.DATASETS.values()]
+    assert len(set(screens)) == len(screens)
+    assert set(test_data.DEMO_SCREENS) == set(screens)
