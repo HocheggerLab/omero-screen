@@ -372,3 +372,17 @@ class TestTemplateCommands:
             result = runner.invoke(cli, ["template", "show", "cellcycle"])
         assert result.exit_code == 0
         assert mock.call_args.kwargs["name"] == "cellcycle"
+
+
+def test_db_option_is_the_database_for_the_whole_process(
+    runner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--db`` also reaches code that opens the default database (explore)."""
+    from cellview.db.db import CellViewDB
+
+    monkeypatch.setenv("TEST_DATABASE", "true")
+    monkeypatch.setenv("DATABASE_PATH", "/elsewhere.duckdb")
+    db = tmp_path / "demo.duckdb"
+    result = runner.invoke(cli, ["--db", str(db), "delete"])
+    assert result.exit_code == 0, result.output
+    assert CellViewDB._default_db_path() == db

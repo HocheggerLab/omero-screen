@@ -10,6 +10,7 @@ documentation discovery do not pull in DuckDB, pandas or the OMERO stack.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -147,6 +148,12 @@ def cli(ctx: click.Context, db: Path | None, profile: str | None) -> None:
             switch_profile(profile)
         except ConfigError as err:
             raise click.ClickException(str(err)) from err
+    if db is not None:
+        # Commands that open the default database themselves (explore, and
+        # the notebook kernel it starts) read DATABASE_PATH; TEST_DATABASE
+        # would take precedence over it.
+        os.environ["DATABASE_PATH"] = str(db.expanduser())
+        os.environ["TEST_DATABASE"] = "false"
     ctx.obj = Context(db_path=db)
     ctx.call_on_close(ctx.obj.close)
     # argparse printed help and exited 0 for a bare `cellview`; Click 8.2
