@@ -10,6 +10,10 @@
 #   OMERO_SCREEN_HOME      install location (default: ~/.local/share/omero-screen)
 #   OMERO_SCREEN_BIN       where commands are linked (default: uv's tool bin dir)
 #   OMERO_SCREEN_NO_SETUP  set to 1 to skip `omero-screen setup` at the end
+#   OMERO_SCREEN_LOCAL_SERVER  1 (or --local-server): also start a local OMERO
+#                          server in Docker (Docker must be running) and, if
+#                          you have no config yet, point omero-screen at it.
+#                          For trying omero-screen: then `omero-screen test-data`.
 #   OMERO_SCREEN_TRAINING  0 (or --no-training): leave out classifier training
 #                          (cellclass, Weights & Biases); default 1. An update
 #                          keeps the choice of the install it replaces.
@@ -47,8 +51,9 @@ for arg in "$@"; do
     case "$arg" in
         --uninstall) UNINSTALL=1 ;;
         --no-training) OMERO_SCREEN_TRAINING=0 ;;
+        --local-server) OMERO_SCREEN_LOCAL_SERVER=1 ;;
         --purge) PURGE=1 ;;
-        *) die "unknown option: $arg (options: --no-training, --uninstall [--purge])" ;;
+        *) die "unknown option: $arg (options: --no-training, --local-server, --uninstall [--purge])" ;;
     esac
 done
 [ "$PURGE" = 0 ] || [ "$UNINSTALL" = 1 ] || die "--purge goes with --uninstall"
@@ -102,6 +107,15 @@ esac
 [ "$UNINSTALL" = 0 ] || uninstall
 command -v curl >/dev/null 2>&1 || die "curl is required"
 command -v tar >/dev/null 2>&1 || die "tar is required"
+LOCAL_SERVER="${OMERO_SCREEN_LOCAL_SERVER:-0}"
+case "$LOCAL_SERVER" in 0|1) ;; *) die "OMERO_SCREEN_LOCAL_SERVER must be 0 or 1" ;; esac
+# Check Docker before the long install, not after it.
+if [ "$LOCAL_SERVER" = 1 ]; then
+    command -v docker >/dev/null 2>&1 \
+        || die "--local-server needs Docker: install Docker Desktop (macOS; Windows with WSL2) or Docker Engine (Linux)"
+    docker info >/dev/null 2>&1 \
+        || die "--local-server needs Docker running: start Docker Desktop (or the Docker service) and run the installer again"
+fi
 
 # Large wheels (torch, Qt) can take longer than uv's default 30 s through a
 # proxy; the user's own value wins.
@@ -279,7 +293,12 @@ say "Installed $VERSION in $TARGET"
     || say "Could not download the Cellpose models now; later run: omero-screen models pull stock"
 
 # 6. Configure and check
-if [ "${OMERO_SCREEN_NO_SETUP:-0}" != "1" ]; then
+if [ "$LOCAL_SERVER" = 1 ]; then
+    # Starts the server and writes a config for it, unless one exists.
+    "$BIN_DIR/omero-screen" server start \
+        || die "the local OMERO server did not start (see above); try again with: omero-screen server start"
+    "$BIN_DIR/omero-screen" doctor || true
+elif [ "${OMERO_SCREEN_NO_SETUP:-0}" != "1" ]; then
     if [ -f "${OMERO_SCREEN_CONFIG_DIR:-$HOME/.config/omero-screen}/config.toml" ]; then
         say "Existing configuration kept (change it with: omero-screen setup)"
     elif (: </dev/tty) 2>/dev/null; then

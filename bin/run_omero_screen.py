@@ -483,13 +483,13 @@ def _run(
 
 
 #: Subcommands of ``omero-screen`` that are not a pipeline run.
-SETUP_COMMANDS = ("setup", "doctor", "config", "models", "self")
+SETUP_COMMANDS = ("setup", "doctor", "config", "models", "server", "self")
 
 
 def main() -> None:
     """Entry point for the ``omero-screen`` console script.
 
-    ``omero-screen setup | doctor | config | models | self`` configure, check,
+    ``omero-screen setup | doctor | config | models | server | self`` configure, check,
     update and uninstall the install and manage models;
     anything else is a pipeline run on plate or screen ids.
     """

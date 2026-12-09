@@ -264,14 +264,19 @@ def test_compiling_is_announced_as_its_own_step(fake: Path) -> None:
     assert "--compile-bytecode" not in syncs[0]
     assert "--compile-bytecode" in syncs[1]
     # Both syncs select the same groups, so the second removes nothing.
-    assert syncs[0].split(" UV_")[0] + " --compile-bytecode" == syncs[1].split(" UV_")[0]
+    assert (
+        syncs[0].split(" UV_")[0] + " --compile-bytecode"
+        == syncs[1].split(" UV_")[0]
+    )
     assert "Compiling Python files" in result.stdout
 
 
 def test_training_is_installed_by_default(fake: Path) -> None:
     assert _run(fake).returncode == 0
     assert "--group training" in _sync_args(fake)
-    assert "INSTALLED_TRAINING='1'" in (_home(fake) / "install.env").read_text()
+    assert (
+        "INSTALLED_TRAINING='1'" in (_home(fake) / "install.env").read_text()
+    )
 
 
 def test_no_training_leaves_it_out_and_updates_keep_that(fake: Path) -> None:
@@ -279,7 +284,9 @@ def test_no_training_leaves_it_out_and_updates_keep_that(fake: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "--group training" not in _sync_args(fake)
     assert "Without classifier training" in result.stdout
-    assert "INSTALLED_TRAINING='0'" in (_home(fake) / "install.env").read_text()
+    assert (
+        "INSTALLED_TRAINING='0'" in (_home(fake) / "install.env").read_text()
+    )
     assert _run(fake, OMERO_SCREEN_VERSION="0.8.11").returncode == 0
     assert "--group training" not in _sync_args(fake)
 
@@ -294,3 +301,42 @@ def test_a_bad_training_value_is_refused(fake: Path) -> None:
     result = _run(fake, OMERO_SCREEN_TRAINING="yes")
     assert result.returncode != 0
     assert "must be 0 or 1" in result.stderr
+
+
+DOCKER = """#!/bin/sh
+# Stub docker: `docker info` succeeds unless the daemon is "stopped".
+[ "$1" = info ] && [ -f "$FAKE/docker-stopped" ] && exit 1
+exit 0
+"""
+
+
+def _with_docker(fake: Path) -> None:
+    (fake / "stubs" / "docker").write_text(DOCKER)
+    (fake / "stubs" / "docker").chmod(0o755)
+
+
+def test_local_server_starts_the_server_after_installing(fake: Path) -> None:
+    _with_docker(fake)
+    result = _run(fake, "--local-server")
+    assert result.returncode == 0, result.stderr
+    log = (fake / "omero-screen.log").read_text()
+    assert "server start" in log
+    assert "setup" not in log.replace("server start", "")
+
+
+def test_local_server_without_docker_stops_before_downloading(
+    fake: Path,
+) -> None:
+    result = _run(fake, "--local-server")
+    assert result.returncode != 0
+    assert "needs Docker" in result.stderr
+    assert not _home(fake).exists()
+
+
+def test_local_server_with_docker_stopped_says_start_it(fake: Path) -> None:
+    _with_docker(fake)
+    (fake / "docker-stopped").touch()
+    result = _run(fake, OMERO_SCREEN_LOCAL_SERVER="1")
+    assert result.returncode != 0
+    assert "Docker running" in result.stderr
+    assert not _home(fake).exists()

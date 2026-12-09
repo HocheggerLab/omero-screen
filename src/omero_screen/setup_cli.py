@@ -649,6 +649,152 @@ def models_publish(model: Path, replace: bool) -> None:
         conn.close()
 
 
+# --- server ------------------------------------------------------------------
+
+
+@cli.group()
+def server() -> None:
+    """Run a local OMERO server in Docker, for trying omero-screen.
+
+    OMERO.server listens on localhost:4064 and OMERO.web on
+    http://localhost:4080 (login root / omero). Docker must be running.
+    Load example data into it with ``omero-screen test-data``.
+    """
+
+
+def _server_call(action: Callable[[], Any]) -> Any:
+    """Run a local-server action, turning Docker errors into CLI errors."""
+    from omero_screen import local_server
+
+    try:
+        return action()
+    except local_server.DockerError as err:
+        raise click.ClickException(str(err)) from err
+
+
+def configure_local_server(force: bool = False) -> bool:
+    """Point the user config at the local server.
+
+    An existing config is kept unless ``force``: it may hold a real
+    server's login.
+
+    Returns:
+        True if the config was written.
+    """
+    from omero_screen import local_server
+
+    if settings.user_config_path().exists() and not force:
+        return False
+    existing = settings.read_user_config() if force else {}
+    password_file = settings.write_password_file(
+        settings.config_dir() / "local-server-password", local_server.PASSWORD
+    )
+    data: dict[str, Any] = {
+        k: v for k, v in existing.items() if k not in ("site", "omero")
+    }
+    data = {"site": local_server.SITE, **data}
+    data["omero"] = {
+        "username": local_server.USERNAME,
+        "password_file": str(password_file),
+    }
+    settings.write_user_config(data)
+    return True
+
+
+@server.command("start")
+@click.option(
+    "--configure/--no-configure",
+    default=None,
+    help=(
+        "Point your omero-screen config at this server (default: only if "
+        "you have no config yet)."
+    ),
+)
+@click.option(
+    "--timeout",
+    type=float,
+    default=600,
+    show_default=True,
+    help="Seconds to wait for OMERO to accept a login.",
+)
+def server_start(configure: bool | None, timeout: float) -> None:
+    """Start the server; the first start downloads ~1.5 GB of images."""
+    from omero_screen import local_server
+
+    click.echo(
+        "Starting the local OMERO server (the first time downloads the images) ..."
+    )
+    started = _server_call(local_server.start)
+    if started:
+        click.echo(
+            "Waiting for OMERO to accept a login (a minute or two the first time) ..."
+        )
+    _server_call(lambda: local_server.wait_until_ready(timeout=timeout))
+    click.echo(
+        f"OMERO is running: {local_server.HOST}:{local_server.PORT}, web "
+        f"{local_server.WEB_URL} (login {local_server.USERNAME} / "
+        f"{local_server.PASSWORD})."
+    )
+    if configure is not False:
+        if configure_local_server(force=bool(configure)):
+            click.echo(
+                f"Wrote {settings.user_config_path()}: omero-screen now uses this server."
+            )
+        elif configure is None:
+            click.echo(
+                f"Kept your config ({settings.user_config_path()}). To use the "
+                "local server: omero-screen server start --configure"
+            )
+    click.echo("Next: omero-screen test-data")
+
+
+@server.command("stop")
+def server_stop() -> None:
+    """Stop the server; imported data is kept."""
+    from omero_screen import local_server
+
+    _server_call(local_server.stop)
+    click.echo("Stopped the local OMERO server; its data is kept.")
+
+
+@server.command("status")
+def server_status() -> None:
+    """Say which parts of the server are running."""
+    from omero_screen import local_server
+
+    running = _server_call(local_server.running_services)
+    if "omeroserver" not in running:
+        click.echo("Not running (start it with: omero-screen server start)")
+        return
+    click.echo(
+        f"OMERO.server: running on {local_server.HOST}:{local_server.PORT}"
+    )
+    if "omeroweb" in running:
+        click.echo(f"OMERO.web:    running on {local_server.WEB_URL}")
+    else:
+        click.echo(
+            "OMERO.web:    not running (omero-screen server start adds it)"
+        )
+
+
+@server.command("remove")
+@click.option("--yes", is_flag=True, help="Do not ask for confirmation.")
+def server_remove(yes: bool) -> None:
+    """Stop the server and delete its data, including every imported plate."""
+    from omero_screen import local_server
+
+    if not yes:
+        click.confirm(
+            "Delete the local OMERO server and all plates imported into it?",
+            abort=True,
+        )
+    _server_call(local_server.remove)
+    click.echo(
+        "Removed the local OMERO server and its data. The Docker images stay "
+        "(docker image prune removes unused ones)."
+    )
+
+
 # --- self --------------------------------------------------------------------
 
 

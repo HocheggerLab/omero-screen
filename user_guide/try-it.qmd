@@ -7,12 +7,10 @@ machine — no institutional server, no credentials, no data of your own. This i
 the fastest way to see what OMERO-Screen actually does.
 
 ::: {.callout-note}
-This page currently needs a source checkout (see the
-[developer install](installation.qmd#developer-install)). A single
-`omero-screen demo` command is in preparation. It will start the local server,
-download a small set of example plates (an IF experiment, a cyclic IF and a
-live-cell timelapse) with the RPE-1 Cellpose model, and import them, from the
-normal install, on Windows (WSL2), macOS and Linux.
+The local server comes with the normal install (macOS, Linux, Windows via
+WSL2). An `omero-screen test-data` command that downloads and imports the
+example plates (an IF experiment, a cyclic IF and a live-cell timelapse) is in
+preparation; until then, step 2 uses your own plates.
 :::
 
 ::: {.callout-note}
@@ -28,32 +26,34 @@ the Cellpose model download.
 - **A GPU helps but is not required.** On CPU, segmentation is slow but works —
   the sample plate is deliberately small.
 
-## 1. Start the test server
+## 1. Start the local server
+
+Install with the local server, with Docker running:
 
 ```bash
-./scripts/manage_test_server.sh start
+curl -LsSf https://raw.githubusercontent.com/HocheggerLab/omero-screen/main/install.sh | sh -s -- --local-server
 ```
 
-This brings up `docker-compose.test.yml` and waits for OMERO to accept
-connections on port 4064. It is a throwaway instance: `stop` shuts it down,
-and the data lives in a Docker volume you can delete.
+or, on an existing install:
 
 ```bash
-./scripts/manage_test_server.sh status    # is it up?
-./scripts/manage_test_server.sh stop      # shut it down
+omero-screen server start
 ```
 
-Point your environment at it with a `.env.e2etest` file at the repository
-root, holding the container's credentials. The file is not in the repository
-(`.env*` files are gitignored), so create it once:
+This starts OMERO.server (`localhost:4064`), OMERO.web
+(<http://localhost:4080>) and their database in Docker, and waits until OMERO
+accepts a login (`root` / `omero`). The first start downloads about 1.5 GB of
+images. If you have no omero-screen config yet, it writes one that points at
+this server; `--configure` replaces the login of an existing config.
 
 ```bash
-printf 'HOST=localhost\nUSERNAME=root\nPASSWORD=omero\n' > .env.e2etest
-export ENV=e2etest
-uv run omero-integration-test e2e_connection
+omero-screen server status    # is it up?
+omero-screen server stop      # shut it down; the data is kept
+omero-screen doctor           # checks the login, among other things
 ```
 
-A clean run confirms the server is up and the client can authenticate.
+From a source checkout, `./scripts/manage_test_server.sh start|stop|status`
+runs the same server.
 
 ## 2. Load the sample plate
 
@@ -146,11 +146,11 @@ the metrics.
 ## Cleaning up
 
 ```bash
-./scripts/manage_test_server.sh stop
-docker compose -f docker-compose.test.yml down -v   # also delete the server's data
+omero-screen server stop      # shut it down, keep the data
+omero-screen server remove    # also delete the server's data
 ```
 
-`down -v` deletes only this server's two volumes (its database and image
+`remove` deletes only this server's two volumes (its database and image
 store). Avoid `docker volume prune`: it removes every unused volume on the
 machine, not only OMERO's.
 
@@ -159,6 +159,8 @@ machine, not only OMERO's.
 | Symptom | Usually means |
 |---|---|
 | `Connection refused` on 4064 | The container is still starting; wait and re-run `status` |
-| Authentication error | `ENV=e2etest` is not exported, so a different `.env` was loaded |
+| Authentication error | Your config points at another server: `omero-screen server start --configure` |
+| "Docker is installed but not running" | Start Docker Desktop (or the Docker service) and try again |
+| "Port 4064 is in use" | Another OMERO server runs on this machine; stop it first |
 | "No metadata found" | The plate has no Excel attachment and no map-annotations |
 | Segmentation extremely slow | Running on CPU — expected; use a smaller plate |

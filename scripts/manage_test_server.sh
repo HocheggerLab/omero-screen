@@ -1,8 +1,11 @@
 #!/bin/bash
+# Developer wrapper around the packaged local OMERO server (the same stack as
+# `omero-screen server start|stop|status`). Run from the repository root.
+COMPOSE="docker compose -f src/omero_screen/local_server/compose.yml"
 
 # Function to check if the test server is running
 check_server() {
-    if docker-compose -f docker-compose.test.yml ps | grep -q "omeroserver.*Up"; then
+    if $COMPOSE ps | grep -q "omeroserver.*Up"; then
         return 0
     else
         return 1
@@ -43,14 +46,14 @@ case "$1" in
                 sleep 2
             fi
             echo "Starting test server..."
-            docker-compose -f docker-compose.test.yml up -d
+            $COMPOSE up -d
             wait_for_server
         fi
         ;;
     stop)
         if check_server; then
             echo "Stopping test server..."
-            docker-compose -f docker-compose.test.yml down
+            $COMPOSE down
             echo "test server stopped"
         else
             echo "Test server is not running"
