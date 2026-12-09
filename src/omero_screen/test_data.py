@@ -42,6 +42,8 @@ CONCEPT_RECORD = "25010469"
 LATEST_URL = f"https://zenodo.org/api/records/{CONCEPT_RECORD}/versions/latest"
 #: DOI that always resolves to the latest version.
 CONCEPT_DOI = f"10.5281/zenodo.{CONCEPT_RECORD}"
+#: The omero-screen documentation.
+DOCS_URL = "https://hocheggerlab.github.io/omero-screen/"
 #: Screen the plates are imported into.
 SCREEN_NAME = "OmeroScreen demo"
 #: Where bundles are unpacked inside the server container.
@@ -112,6 +114,28 @@ class RemoteFile:
 def plate_name(bundle: str) -> str:
     """The plate name of a bundle: its file name without ``.zip``."""
     return bundle.removesuffix(".zip")
+
+
+def next_steps(
+    dataset: str, plate_ids: list[int], flag: str = ""
+) -> list[str]:
+    """Commands to run after loading ``dataset``, with its plate IDs.
+
+    Args:
+        dataset: The dataset name (``if``, ``4i``).
+        plate_ids: The plate IDs, in the order of the dataset's bundles.
+        flag: Appended to each command, e.g. ``" --profile local"``.
+    """
+    if dataset == "4i":
+        return [
+            *(f"omero-screen {i} --stitch{flag}" for i in plate_ids),
+            "then align and merge the rounds: " + DOCS_URL + "cyclic_if/",
+        ]
+    first, *others = plate_ids
+    lines = [f"omero-screen {first}{flag}"]
+    if others:
+        lines.append("the other repeats: " + ", ".join(str(i) for i in others))
+    return lines
 
 
 def download_dir() -> Path:

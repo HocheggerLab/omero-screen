@@ -1165,8 +1165,11 @@ def test_data_cmd(
         if settings.read_profiles().default == local_server.SITE
         else " --profile local"
     )
-    first = loaded[test_data.plate_name(bundles[0])]
-    click.echo(f"Next: omero-screen {first}{flag}")
+    click.echo("Next:")
+    for ds in chosen:
+        ids = [loaded[test_data.plate_name(b)] for b in ds.bundles]
+        for line in test_data.next_steps(ds.name, ids, flag):
+            click.echo(f"  {line}")
     click.echo(
         f"Downloads are kept in {test_data.download_dir()}; delete them when "
         "you are done."

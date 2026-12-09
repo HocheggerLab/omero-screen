@@ -301,3 +301,13 @@ def test_cli_remove_with_nothing_to_remove(
     result = CliRunner().invoke(setup_cli.cli, ["test-data", "--remove"])
     assert result.exit_code == 0, result.output
     assert "No example plates" in result.output
+
+
+def test_next_steps_per_dataset() -> None:
+    assert test_data.next_steps("if", [1, 2, 3], " --profile local") == [
+        "omero-screen 1 --profile local",
+        "the other repeats: 2, 3",
+    ]
+    steps = test_data.next_steps("4i", [5, 6])
+    assert steps[:2] == ["omero-screen 5 --stitch", "omero-screen 6 --stitch"]
+    assert "cyclic_if" in steps[2]
