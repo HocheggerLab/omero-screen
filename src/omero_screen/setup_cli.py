@@ -1043,7 +1043,9 @@ def test_data_cmd(if_: bool, four_i: bool, track: bool) -> None:
         todo = []
         for bundle in bundles:
             plate = test_data.find_plate(conn, test_data.plate_name(bundle))
-            if plate is not None and test_data.has_metadata(plate):
+            # The pipeline deletes metadata.xlsx once parsed, so a plate in
+            # the screen counts as loaded with or without it.
+            if plate is not None:
                 loaded[test_data.plate_name(bundle)] = plate.getId()
                 click.echo(
                     f"Already on the server: {plate.getName()} (ID {plate.getId()})"
