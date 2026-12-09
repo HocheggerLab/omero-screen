@@ -541,6 +541,7 @@ SETUP_COMMANDS = (
     "profiles",
     "use",
     "server",
+    "test-data",
     "self",
 )
 

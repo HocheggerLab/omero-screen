@@ -13,6 +13,7 @@ import importlib.util
 import os
 import shutil
 import sys
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -616,12 +617,21 @@ def models_pull(model_set: str) -> None:
     a site set by adding ``[segmentation] model_set = "<MODEL_SET>"`` to the
     user config.
     """
-    import urllib.request
-
     if model_set == "stock":
         _pull_stock()
         return
     sets = settings.load().section("segmentation").get("model_sets", {})
+    _pull_model_set(model_set, sets)
+    click.echo(
+        f'Done. Use it with  [segmentation] model_set = "{model_set}"  '
+        f"in {settings.user_config_path()}"
+    )
+
+
+def _pull_model_set(model_set: str, sets: dict[str, Any]) -> None:
+    """Download the files of ``model_set`` (one of ``sets``) not yet present."""
+    import urllib.request
+
     if model_set not in sets:
         raise click.ClickException(
             f"Unknown model set {model_set!r}; available: "
@@ -649,10 +659,6 @@ def models_pull(model_set: str) -> None:
             raise click.ClickException(f"Checksum mismatch for {name}")
         partial.replace(dest)
         click.echo(f"fetched {name}")
-    click.echo(
-        f'Done. Use it with  [segmentation] model_set = "{model_set}"  '
-        f"in {settings.user_config_path()}"
-    )
 
 
 def _classifier_project(conn: Any) -> Any:
@@ -847,7 +853,7 @@ def server_start(make_default: bool | None, timeout: float) -> None:
             f"Added profile `local`; your default is still `{default}`. Use "
             "the local server with --profile local, or switch: omero-screen use local"
         )
-        click.echo("Next: omero-screen test-data --profile local")
+        click.echo("Next: omero-screen test-data")
 
 
 @server.command("stop")
@@ -894,6 +900,203 @@ def server_remove(yes: bool) -> None:
     click.echo(
         "Removed the local OMERO server and its data. The Docker images stay "
         "(docker image prune removes unused ones)."
+    )
+
+
+# --- test-data ---------------------------------------------------------------
+
+
+def _mb(n: int) -> str:
+    return f"{n / 1e6:,.0f} MB"
+
+
+def _list_datasets() -> None:
+    """Print the datasets, with download sizes when Zenodo answers."""
+    from omero_screen import test_data
+
+    try:
+        files = test_data.resolve_files()
+    except test_data.TestDataError:
+        files = {}
+    click.echo(
+        "Example data (load with the flag, e.g. omero-screen test-data --if):"
+    )
+    for ds in test_data.DATASETS.values():
+        if not ds.bundles:
+            size = "coming soon"
+        elif files and all(b in files for b in ds.bundles):
+            size = _mb(sum(files[b].size for b in ds.bundles))
+        else:
+            size = ""
+        plates = f"{len(ds.bundles)} plates" if ds.bundles else ""
+        click.echo(f"  --{ds.name:<6} {ds.title}")
+        click.echo(f"  {'':8} {', '.join(x for x in (plates, size) if x)}")
+    click.echo(f"Source: https://doi.org/{test_data.CONCEPT_DOI}")
+
+
+def _require_local_server() -> None:
+    from omero_screen import local_server
+
+    running = _server_call(local_server.running_services)
+    if "omeroserver" not in running:
+        raise click.ClickException(
+            "The local OMERO server is not running; start it with: "
+            "omero-screen server start"
+        )
+    if not local_server.can_login():
+        raise click.ClickException(
+            "The local OMERO server is starting but does not accept logins "
+            "yet; wait a minute and try again (omero-screen server start "
+            "waits for it)."
+        )
+
+
+def _download_bundles(remotes: list[Any]) -> list[Path]:
+    """Download with one progress bar over all files."""
+    import threading
+
+    from omero_screen import test_data
+
+    dest = test_data.download_dir()
+    needed = test_data.free_space_needed(remotes)
+    # Room for the downloads plus one unpacked plate (zips barely compress TIFFs).
+    room = needed + 2 * max(r.size for r in remotes)
+    if test_data.disk_free(dest) < room:
+        raise click.ClickException(
+            f"Not enough disk space in {dest}: need about {_mb(room)}, "
+            f"{_mb(test_data.disk_free(dest))} free."
+        )
+    lock = threading.Lock()
+    total = sum(r.size for r in remotes)
+    with click.progressbar(
+        length=total, label=f"Downloading {_mb(total)}", file=sys.stderr
+    ) as bar:
+
+        def progress(n: int) -> None:
+            with lock:
+                bar.update(n)
+
+        try:
+            return test_data.download_all(remotes, dest, progress=progress)
+        except test_data.TestDataError as err:
+            raise click.ClickException(str(err)) from err
+
+
+@cli.command("test-data")
+@click.option(
+    "--if", "if_", is_flag=True, help="Immunofluorescence screen (3 plates)."
+)
+@click.option(
+    "--4i", "four_i", is_flag=True, help="4i plate, two staining rounds."
+)
+@click.option("--track", is_flag=True, help="Live-cell tracking plate.")
+def test_data_cmd(if_: bool, four_i: bool, track: bool) -> None:
+    """Load example plates from Zenodo into the local OMERO server.
+
+    Without a flag, lists the datasets and their sizes. Downloads are kept
+    in ~/.cache/omero-screen/test-data, so a re-run does not fetch them
+    again; plates already on the server are skipped. Needs the local server
+    (omero-screen server start).
+    """
+    from omero_screen import local_server, test_data
+
+    chosen = [
+        test_data.DATASETS[name]
+        for name, flag in (("if", if_), ("4i", four_i), ("track", track))
+        if flag
+    ]
+    if not chosen:
+        _list_datasets()
+        return
+    for ds in chosen:
+        if not ds.bundles:
+            click.echo(f"--{ds.name}: not published yet; skipped.")
+    chosen = [ds for ds in chosen if ds.bundles]
+    if not chosen:
+        return
+    _require_local_server()
+    if local_server.SITE not in settings.read_profiles().profiles:
+        add_local_profile()
+
+    local = settings.load(profile=local_server.SITE)
+    model_set = local.section("segmentation").get("model_set")
+    if model_set:
+        click.echo(f"Segmentation models ({model_set}):")
+        _pull_model_set(
+            model_set, local.section("segmentation").get("model_sets", {})
+        )
+
+    try:
+        files = test_data.resolve_files()
+    except test_data.TestDataError as err:
+        raise click.ClickException(str(err)) from err
+    bundles = [b for ds in chosen for b in ds.bundles]
+    missing = [b for b in bundles if b not in files]
+    if missing:
+        raise click.ClickException(
+            f"Not in the Zenodo record: {', '.join(missing)}. Update "
+            "omero-screen (omero-screen self update)."
+        )
+
+    loaded: dict[str, int] = {}
+    with test_data.connect() as conn:
+        todo = []
+        for bundle in bundles:
+            plate = test_data.find_plate(conn, test_data.plate_name(bundle))
+            if plate is not None and test_data.has_metadata(plate):
+                loaded[test_data.plate_name(bundle)] = plate.getId()
+                click.echo(
+                    f"Already on the server: {plate.getName()} (ID {plate.getId()})"
+                )
+            else:
+                todo.append(bundle)
+    if todo:
+        paths = _download_bundles([files[b] for b in todo])
+        for index, path in enumerate(paths, 1):
+            name = test_data.plate_name(path.name)
+            try:
+                with test_data.workdir() as tmp:
+                    plate_dir = test_data.extract(path, Path(tmp))
+                    with test_data.connect() as conn:
+                        plate = test_data.find_plate(conn, name)
+                    if plate is None:
+                        click.echo(
+                            f"Importing {name} ({index}/{len(paths)}, a few "
+                            "minutes each) ..."
+                        )
+                        test_data.import_plate(plate_dir)
+                    with test_data.connect() as conn:
+                        plate = test_data.find_plate(conn, name)
+                        if plate is None:
+                            raise test_data.TestDataError(
+                                f"{name} was imported but is not on the server."
+                            )
+                        if not test_data.has_metadata(plate):
+                            test_data.attach_metadata(
+                                conn, plate, plate_dir / "metadata.xlsx"
+                            )
+                        loaded[name] = plate.getId()
+            except (test_data.TestDataError, zipfile.BadZipFile) as err:
+                raise click.ClickException(str(err)) from err
+            click.echo(f"Loaded {name} (ID {loaded[name]})")
+
+    click.echo(
+        f"\nPlates in screen '{test_data.SCREEN_NAME}' "
+        f"(browse: {local_server.WEB_URL}, login {local_server.USERNAME} / "
+        f"{local_server.PASSWORD}):"
+    )
+    for name in (test_data.plate_name(b) for b in bundles):
+        click.echo(f"  {loaded[name]:>6}  {name}")
+    flag = (
+        ""
+        if settings.read_profiles().default == local_server.SITE
+        else " --profile local"
+    )
+    first = loaded[test_data.plate_name(bundles[0])]
+    click.echo(f"Next: omero-screen {first}{flag}")
+    click.echo(
+        f"Downloads are kept in {test_data.download_dir()}; delete them when "
+        "you are done."
     )
 
 

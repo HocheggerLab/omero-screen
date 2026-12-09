@@ -8,9 +8,10 @@ the fastest way to see what OMERO-Screen actually does.
 
 ::: {.callout-note}
 The local server comes with the normal install (macOS, Linux, Windows via
-WSL2). An `omero-screen test-data` command that downloads and imports the
-example plates (an IF experiment, a cyclic IF and a live-cell timelapse) is in
-preparation; until then, step 2 uses your own plates.
+WSL2). `omero-screen test-data` downloads the example plates from
+[Zenodo](https://doi.org/10.5281/zenodo.25010469) and imports them: an IF
+experiment in three repeats and a 4i (iterative staining) plate. A live-cell
+timelapse follows.
 :::
 
 ::: {.callout-note}
@@ -43,8 +44,10 @@ omero-screen server start
 This starts OMERO.server (`localhost:4064`), OMERO.web
 (<http://localhost:4080>) and their database in Docker, and waits until OMERO
 accepts a login (`root` / `omero`). The first start downloads about 1.5 GB of
-images. If you have no omero-screen config yet, it writes one that points at
-this server; `--configure` replaces the login of an existing config.
+images. It adds a `local` profile to your config; if you had no config yet,
+that profile is the default. With an existing config, your server stays the
+default: add `--profile local` to commands, or switch with
+`omero-screen use local`.
 
 ```bash
 omero-screen server status    # is it up?
@@ -55,21 +58,21 @@ omero-screen doctor           # checks the login, among other things
 From a source checkout, `./scripts/manage_test_server.sh start|stop|status`
 runs the same server.
 
-## 2. Load the sample plate
+## 2. Load the example plates
 
-::: {.callout-warning}
-**Sample dataset not yet published.** A small multi-well plate with an EdU
-channel is being prepared for deposit, so that every step below can be run
-exactly as written. Until then, use your own Operetta-format plate with
-`scripts/load_plates.sh` (see step 2b).
-:::
-
-<!-- TODO: publish the sample plate and enable this block.
 ```bash
-python scripts/download_sample_data.py --plate
-./scripts/load_plates.sh -d data/sample_plate -x
+omero-screen test-data          # list the datasets and their sizes
+omero-screen test-data --if     # the IF experiment: 3 plates, about 400 MB
+omero-screen test-data --4i     # the 4i plate: 2 staining rounds, about 470 MB
 ```
--->
+
+The files are checked against Zenodo's checksums and kept in
+`~/.cache/omero-screen/test-data`, so running the command again does not fetch
+them again. The plates are imported into the screen *OmeroScreen demo*, each
+with its `metadata.xlsx` attached; plates already there are skipped. The
+command also downloads the segmentation models, and ends by printing the plate
+IDs and the command for the next step. Browse the plates in OMERO.web at
+<http://localhost:4080>.
 
 ### 2b. Using your own data
 
