@@ -1,3 +1,9 @@
+## omero-screen-v0.10.11 (2026-12-10)
+
+### Fix
+
+- **core**: plate re-run keeps alignment tables and other attachments (#121)
+
 ## omero-screen-v0.10.10 (2026-11-26)
 
 ### Fix
