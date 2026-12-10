@@ -90,7 +90,11 @@ class TestLaunchExplore:
                 legacy_path=tmp_path / "explore_plate_12345.ipynb",
                 plate_ids=[12345],
                 label="12345",
+                fmt="jupyter",
             ),
+        )
+        monkeypatch.setattr(
+            _cli.importlib.util, "find_spec", lambda name: object()
         )
         monkeypatch.setattr(
             _cli.subprocess,
@@ -100,7 +104,98 @@ class TestLaunchExplore:
 
         _cli.launch_explore(plate_ids=[12345], no_napari=True)
 
-        assert launches == [["jupyter", "lab", str(notebook_path)]]
+        assert launches == [
+            [_cli.sys.executable, "-m", "jupyter", "lab", str(notebook_path)]
+        ]
+
+    def test_jupyter_notebook_without_jupyterlab_exits_with_a_hint(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        monkeypatch.delenv("CELLVIEW_EDITOR", raising=False)
+        target = _cli.ExploreTarget(
+            notebook_path=tmp_path / "explore_plate_12345.ipynb",
+            legacy_path=tmp_path / "legacy.ipynb",
+            plate_ids=[12345],
+            label="12345",
+            fmt="jupyter",
+        )
+        launches: list[list[str]] = []
+        monkeypatch.setattr(_cli.importlib.util, "find_spec", lambda name: None)
+        monkeypatch.setattr(
+            _cli.subprocess,
+            "Popen",
+            lambda args, **kwargs: launches.append(list(args)),
+        )
+
+        with pytest.raises(SystemExit):
+            _cli._open_editor(target, code=False)
+
+        assert launches == []
+        assert "--notebooks" in capsys.readouterr().out
+
+    def test_marimo_launches_with_this_interpreter(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """marimo is not linked onto the PATH by the installer: run it as a module."""
+        monkeypatch.delenv("CELLVIEW_EDITOR", raising=False)
+        notebook_path = tmp_path / "explore_plate_12345.py"
+        target = _cli.ExploreTarget(
+            notebook_path=notebook_path,
+            legacy_path=tmp_path / "legacy.ipynb",
+            plate_ids=[12345],
+            label="12345",
+        )
+        launches: list[list[str]] = []
+        monkeypatch.setattr(
+            _cli.subprocess,
+            "Popen",
+            lambda args, **kwargs: launches.append(list(args)),
+        )
+
+        _cli._open_editor(target, code=False)
+
+        assert launches == [
+            [_cli.sys.executable, "-m", "marimo", "edit", str(notebook_path)]
+        ]
+
+
+class TestPreferExistingNotebook:
+    """An existing notebook in the other format is opened, not shadowed."""
+
+    def _target(self, path: Path, fmt: str) -> "_cli.ExploreTarget":
+        return _cli.ExploreTarget(
+            notebook_path=path,
+            legacy_path=path.parent / "legacy.ipynb",
+            plate_ids=[12345],
+            label="12345",
+            fmt=fmt,
+        )
+
+    def test_earlier_jupyter_notebook_is_kept(self, tmp_path: Path) -> None:
+        (tmp_path / "explore_plate_12345.ipynb").write_text("{}")
+        target = self._target(tmp_path / "explore_plate_12345.py", "marimo")
+
+        result = _cli._prefer_existing_notebook(target)
+
+        assert result.notebook_path == tmp_path / "explore_plate_12345.ipynb"
+        assert result.fmt == "jupyter"
+
+    def test_notebook_in_the_template_format_wins(self, tmp_path: Path) -> None:
+        (tmp_path / "explore_plate_12345.ipynb").write_text("{}")
+        (tmp_path / "explore_plate_12345.py").write_text("")
+        target = self._target(tmp_path / "explore_plate_12345.py", "marimo")
+
+        assert _cli._prefer_existing_notebook(target) == target
+
+    def test_no_notebook_keeps_the_template_format(self, tmp_path: Path) -> None:
+        target = self._target(tmp_path / "explore_plate_12345.py", "marimo")
+
+        assert _cli._prefer_existing_notebook(target) == target
 
 
 class TestFolderResolution:

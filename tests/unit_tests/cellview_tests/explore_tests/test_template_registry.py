@@ -1,5 +1,6 @@
 """Tests for the explore template registry."""
 
+import ast
 import json
 from pathlib import Path
 
@@ -215,18 +216,36 @@ class TestCreateNotebookFromTemplate:
 
 
 class TestBuiltinCellcycleTemplate:
-    """Validate the shipped cellcycle.ipynb template."""
+    """Validate the shipped templates: cellcycle (marimo) and cellcycle_jupyter."""
 
-    def test_template_exists(self) -> None:
-        assert (BUILTIN_TEMPLATE_DIR / "cellcycle.ipynb").exists()
+    def test_default_template_is_marimo(self) -> None:
+        tmpl = get_template("cellcycle")
+        assert tmpl is not None
+        assert tmpl.fmt == "marimo"
+        assert tmpl.path == BUILTIN_TEMPLATE_DIR / "cellcycle.py"
+        assert tmpl.description != ""
 
-    def test_template_is_valid_json(self) -> None:
-        with open(BUILTIN_TEMPLATE_DIR / "cellcycle.ipynb") as f:
+    def test_marimo_template_is_valid_python(self) -> None:
+        source = (BUILTIN_TEMPLATE_DIR / "cellcycle.py").read_text()
+        ast.parse(source)
+        assert "marimo.App(" in source
+
+    def test_marimo_template_gets_plate_ids(self, tmp_path: Path) -> None:
+        output = tmp_path / "explore_plate_12345.py"
+        create_notebook_from_template(
+            BUILTIN_TEMPLATE_DIR / "cellcycle.py", output, [12378, 12345]
+        )
+        assert "PLATE_IDS: list[int] = [12345, 12378]" in output.read_text()
+
+    def test_jupyter_template_is_valid_json(self) -> None:
+        with open(BUILTIN_TEMPLATE_DIR / "cellcycle_jupyter.ipynb") as f:
             nb = json.load(f)
         assert nb["nbformat"] == 4
+        tmpl = get_template("cellcycle_jupyter")
+        assert tmpl is not None and tmpl.fmt == "jupyter"
 
-    def test_template_has_plate_ids_marker(self) -> None:
-        with open(BUILTIN_TEMPLATE_DIR / "cellcycle.ipynb") as f:
+    def test_jupyter_template_has_plate_ids_marker(self) -> None:
+        with open(BUILTIN_TEMPLATE_DIR / "cellcycle_jupyter.ipynb") as f:
             nb = json.load(f)
         all_source = ""
         for cell in nb["cells"]:
