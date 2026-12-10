@@ -6,12 +6,13 @@ Available functions:
 
 - upload_masks(conn, dataset_id, image, n_mask, c_mask): Uploads generated images to OMERO server and links them to the specified dataset.
 - prune_duplicate_masks(conn, dataset_id, image_name): Removes same-named mask images left by earlier runs.
-- delete_masks(conn, dataset_id): Removes all segmentation masks from an OMERO dataset.
+- delete_masks(conn, dataset_id, image_ids=None): Removes segmentation masks from an OMERO dataset, optionally only those of given source images.
 - parse_mip(conn, image_id, dataset_id): Get the maximum intensity projection of a z-stack image.
 - delete_mip(conn, image_id): Removes a maximum intensity projection of a z-stack image saved in OMERO as an annotation.
 
 """
 
+from collections.abc import Collection
 from typing import Any
 
 import numpy as np
@@ -187,12 +188,21 @@ def _omero_pixel_type_string(dtype: np.dtype[Any]) -> str:
         ) from e
 
 
-def delete_masks(conn: BlitzGateway, dataset_id: int) -> None:
-    """Removes all segmentation masks from an OMERO dataset.
+def delete_masks(
+    conn: BlitzGateway,
+    dataset_id: int,
+    image_ids: Collection[int] | None = None,
+) -> None:
+    """Removes segmentation masks from an OMERO dataset.
+
+    Masks are named after their source image (``{image_id}_segmentation``, or
+    ``{image_id}_stitched_segmentation`` after the well's first field).
 
     Args:
         conn: OMERO connection
         dataset_id: OMERO dataset ID
+        image_ids: Only delete the masks of these source images (e.g. the
+            fields of the wells being re-run). None deletes every mask.
 
     """
     dataset = conn.getObject("Dataset", dataset_id)
@@ -202,6 +212,8 @@ def delete_masks(conn: BlitzGateway, dataset_id: int) -> None:
         for suffix, annotation in zip(suffixes, annotations, strict=True):
             if child.getName().endswith(suffix):
                 image_id = int(child.getName()[: -len(suffix)])
+                if image_ids is not None and image_id not in image_ids:
+                    break
                 image = conn.getObject("Image", image_id)
                 delete_map_annotation(
                     conn, image, annotation, ns=OmeroScreenNS.METADATA
