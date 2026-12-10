@@ -83,7 +83,7 @@ curl -LsSf https://raw.githubusercontent.com/HocheggerLab/omero-screen/$BRANCH/i
   | OMERO_SCREEN_BRANCH=$BRANCH sh -s -- --local-server
 ```
 
-and check off every **Done when** in steps 1–7. Also check the failure
+and check off every **Done when** in steps 1–8. Also check the failure
 messages once: run the installer with Docker stopped (and, on Linux, as a user
 outside the `docker` group); each must say what to do. Note the time of each
 step, and record the result in the pull request.
