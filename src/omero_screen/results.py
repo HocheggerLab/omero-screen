@@ -27,12 +27,8 @@ import pandas as pd
 from loguru import logger
 from omero_utils.channels import strip_role_suffix
 
+from omero_screen.backends.base import PLATE, RunKind
 from omero_screen.cellcycle_analysis import cellcycle_analysis
-
-#: The unit column of each table: ``final_data`` names the well ``well``,
-#: ``quality_ctr`` names it ``position``.
-FINAL_UNIT_COLUMN = "well"
-QUALITY_UNIT_COLUMN = "position"
 
 
 @dataclass(frozen=True)
@@ -55,7 +51,8 @@ def replace_rows(
     Args:
         old: The previous table, or None if there is none.
         new: The re-run units' rows.
-        column: The column naming the unit (``well`` or ``position``).
+        column: The column holding the unit keys (``well``, ``position`` or
+            ``image_id``; compared as strings).
         units: The re-run units.
 
     Returns:
@@ -138,6 +135,7 @@ def build_result_tables(
     units: Sequence[str] = (),
     old_final: pd.DataFrame | None = None,
     old_quality: pd.DataFrame | None = None,
+    kind: RunKind = PLATE,
 ) -> ResultTables:
     """The result tables of a run, merged into previous ones if given.
 
@@ -146,15 +144,17 @@ def build_result_tables(
         new_quality: The run's ``quality_ctr`` rows.
         channel_data: Channel name -> index (decides the cell-cycle analysis).
         channel_roles: Role -> channel name (``nucleus``, optional ``cell``).
-        units: The re-run units of a ``--well`` run; their old rows are
+        units: The re-run units of a ``--well`` / ``--image`` run; their old rows are
             replaced. Empty for a full run.
         old_final: The previous ``final_data``; None for a full run or when
             there is none.
         old_quality: The previous ``quality_ctr``, likewise.
+        kind: Which columns hold the unit keys (plate: ``well`` and
+            ``position``; dataset: ``image_id``).
     """
-    final = replace_rows(old_final, new_final, FINAL_UNIT_COLUMN, units)
+    final = replace_rows(old_final, new_final, kind.final_key_column, units)
     quality = replace_rows(
-        old_quality, new_quality, QUALITY_UNIT_COLUMN, units
+        old_quality, new_quality, kind.quality_key_column, units
     )
     if old_final is not None and not old_final.empty:
         logger.info(

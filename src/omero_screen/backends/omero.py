@@ -14,6 +14,11 @@ wrote, so plates processed before this module existed keep working:
 - the metadata sheet is an ``.xlsx`` attachment on the Plate; once applied it
   becomes map annotations (namespace ``omero-screen/metadata``): the channel
   map on the Plate and each well's conditions on the Well.
+
+:class:`OmeroDatasetBackend` runs a Dataset the same way: each Image is a unit
+(and its own single field), the channel map and results go on the Dataset,
+conditions and per-image files on the Image, and the analysis dataset is
+``dataset_<id>`` (linked by the same annotation, on the Dataset).
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ from omero.gateway import (
     BlitzGateway,
     BlitzObjectWrapper,
     DatasetWrapper,
+    ImageWrapper,
     MapAnnotationWrapper,
     PlateWrapper,
     WellWrapper,
@@ -60,12 +66,15 @@ from omero_utils.map_anns import (
     delete_map_annotations,
     parse_annotations,
 )
-from omero_utils.message import ExcelParsingError
+from omero_utils.message import ExcelParsingError, MetadataValidationError
 
 from omero_screen.backends.base import (
+    DATASET,
+    PLATE,
     FieldInfo,
     ImageMeta,
     RunInfo,
+    RunKind,
     Target,
     UnitInfo,
 )
@@ -90,6 +99,11 @@ class OmeroBackend:
         plate_id: The plate to process.
     """
 
+    #: What the run and its units are.
+    kind: RunKind = PLATE
+    #: The run's OMERO type.
+    object_type = "Plate"
+
     def __init__(self, conn: BlitzGateway, plate_id: int) -> None:
         """Bind the backend to a plate; nothing is read until needed."""
         self.conn = conn
@@ -105,12 +119,18 @@ class OmeroBackend:
         """The plate, fetched fresh (annotations may have changed)."""
         return self.conn.getObject("Plate", self.plate_id)
 
+    def _run_object(self) -> BlitzObjectWrapper:
+        """The run's OMERO object, fetched fresh."""
+        return self.conn.getObject(self.object_type, self.plate_id)
+
     @cached_property
     def dataset_id(self) -> int:
-        """The plate's analysis Dataset, created on first use."""
+        """The run's analysis Dataset, created on first use."""
         from omero_screen.plate_dataset import PlateDataset
 
-        return PlateDataset(self.conn, self.plate_id).dataset_id
+        return PlateDataset(
+            self.conn, self.plate_id, self.object_type
+        ).dataset_id
 
     def well(self, key: str) -> WellWrapper:
         """The well at position ``key`` (e.g. ``A1``)."""
@@ -120,8 +140,14 @@ class OmeroBackend:
             }
         return self._wells[key]
 
+    def _unit_object(self, key: str) -> BlitzObjectWrapper:
+        """The unit's OMERO object (here the Well)."""
+        return self.well(key)
+
     def _target(self, target: Target) -> BlitzObjectWrapper:
-        return self.plate() if target is None else self.well(target.key)
+        if target is None:
+            return self._run_object()
+        return self._unit_object(target.key)
 
     # ------------------------------------------------------------------
     # Source
@@ -133,15 +159,17 @@ class OmeroBackend:
         return self.plate_id
 
     def run_info(self) -> RunInfo:
-        """The plate's id and name (the ``experiment`` column).
+        """The run's id and name (the ``experiment`` column) and kind.
 
         Raises:
-            KeyError: If the plate does not exist.
+            KeyError: If the run does not exist.
         """
-        plate = self.plate()
-        if plate is None:
-            raise KeyError(f"Plate {self.plate_id} not found")
-        return RunInfo(run_id=self.plate_id, name=plate.getName())
+        run = self._run_object()
+        if run is None:
+            raise KeyError(f"{self.object_type} {self.plate_id} not found")
+        return RunInfo(
+            run_id=self.plate_id, name=run.getName(), kind=self.kind
+        )
 
     def units(self, keys: Collection[str] | None = None) -> list[UnitInfo]:
         """The plate's wells in OMERO's order, each with its fields."""
@@ -445,23 +473,23 @@ class OmeroBackend:
         return [w.getWellPos() for w in self.plate().listChildren()]
 
     def load_metadata_sheet(self) -> dict[str, pd.DataFrame] | None:
-        """The Excel file attached to the plate, parsed, or None."""
-        files = get_file_attachments(self.plate(), ".xlsx")
+        """The Excel file attached to the run, parsed, or None."""
+        files = get_file_attachments(self._run_object(), ".xlsx")
         if not files:
             return None
         if len(files) > 1:
             raise ExcelParsingError(
-                "Multiple Excel files found on plate", logger
+                f"Multiple Excel files found on {self.kind.run}", logger
             )
         return parse_excel_data(files[0])
 
     def delete_metadata_sheet(self) -> None:
-        """Delete the plate's Excel attachments."""
-        delete_excel_attachment(self.conn, self.plate())
+        """Delete the run's Excel attachments."""
+        delete_excel_attachment(self.conn, self._run_object())
 
     def read_run_metadata(self) -> dict[str, str]:
-        """The channel map annotation on the plate."""
-        return parse_annotations(self.plate(), ns=OmeroScreenNS.METADATA)
+        """The channel map annotation on the run."""
+        return parse_annotations(self._run_object(), ns=OmeroScreenNS.METADATA)
 
     def read_unit_metadata(self) -> dict[str, dict[str, Any]]:
         """Each well's condition annotations, by position."""
@@ -471,8 +499,8 @@ class OmeroBackend:
         }
 
     def write_run_metadata(self, channel_data: Mapping[str, str]) -> None:
-        """Replace the plate's metadata annotation with ``channel_data``."""
-        plate = self.plate()
+        """Replace the run's metadata annotation with ``channel_data``."""
+        plate = self._run_object()
         delete_map_annotations(self.conn, plate, ns=OmeroScreenNS.METADATA)
         add_map_annotations(
             self.conn, plate, dict(channel_data), ns=OmeroScreenNS.METADATA
@@ -510,6 +538,215 @@ class OmeroBackend:
             pixel_size_x=_length(pixels.getPhysicalSizeX()),
             pixel_size_y=_length(pixels.getPhysicalSizeY()),
         )
+
+
+#: Keys of the single-key map annotations (namespace ``omero-screen/metadata``)
+#: that point a source image at its masks and MIP. An Image's conditions live
+#: in the same namespace, so they are read and replaced around these.
+IMAGE_POINTER_KEYS = frozenset(
+    {"Segmentation_Mask", STITCHED_MASK_ANNOTATION_KEY, "MIP"}
+)
+
+
+class OmeroDatasetBackend(OmeroBackend):
+    """Source, Store and MetadataStore (a :class:`Backend`) for one Dataset.
+
+    Each Image of the Dataset is a unit, keyed by its id (as a string), with
+    itself as its only field; images are in id order. The channel map, the
+    metadata sheet and the results are on the Dataset; an image's conditions,
+    per-image tables and figures on the Image. Masks, MIPs and the flatfield
+    go to the analysis dataset ``dataset_<id>``.
+
+    Args:
+        conn: An open OMERO connection.
+        dataset_id: The Dataset to process.
+    """
+
+    kind: RunKind = DATASET
+    object_type = "Dataset"
+
+    def __init__(self, conn: BlitzGateway, dataset_id: int) -> None:
+        """Bind the backend to a Dataset; nothing is read until needed."""
+        super().__init__(conn, dataset_id)
+        self._images: dict[str, ImageWrapper] | None = None
+
+    def images(self) -> dict[str, ImageWrapper]:
+        """The Dataset's images by key (image id as a string), in id order."""
+        children = sorted(
+            self._run_object().listChildren(), key=lambda i: int(i.getId())
+        )
+        self._images = {str(i.getId()): i for i in children}
+        return self._images
+
+    def _unit_object(self, key: str) -> BlitzObjectWrapper:
+        """The image ``key`` (fetched fresh: its annotations change)."""
+        if self._images is None or key not in self._images:
+            self.images()
+        assert self._images is not None
+        if key not in self._images:
+            raise KeyError(f"Image {key} is not in dataset {self.plate_id}")
+        return self.conn.getObject("Image", int(key))
+
+    def units(self, keys: Collection[str] | None = None) -> list[UnitInfo]:
+        """The Dataset's images, each a unit with itself as its field."""
+        images = self.images()
+        if keys is not None:
+            wanted = set(keys)
+            images = {k: v for k, v in images.items() if k in wanted}
+        sizes = self._image_sizes([int(k) for k in images])
+        return [
+            UnitInfo(
+                key=key,
+                unit_id=int(key),
+                name=image.getName(),
+                fields=(
+                    FieldInfo(
+                        image_id=int(key),
+                        index=0,
+                        position=None,
+                        **sizes[int(key)],
+                    ),
+                ),
+            )
+            for key, image in images.items()
+        ]
+
+    def unit_keys(self) -> list[str]:
+        """The Dataset's image ids (as strings), in id order."""
+        return list(self.images())
+
+    def read_unit_metadata(self) -> dict[str, dict[str, Any]]:
+        """Each image's conditions (its metadata annotations but the pointers)."""
+        return {
+            key: _conditions(image) for key, image in self.images().items()
+        }
+
+    def write_unit_metadata(
+        self, conditions: Mapping[str, Mapping[str, Any]]
+    ) -> None:
+        """Replace every image's conditions; unlisted images get none.
+
+        The annotations pointing at the image's masks and MIP are kept.
+        """
+        if (
+            reserved := {k for c in conditions.values() for k in c}
+            & IMAGE_POINTER_KEYS
+        ):
+            raise MetadataValidationError(
+                f"Condition names reserved for mask links: "
+                f"{', '.join(sorted(reserved))}",
+                logger,
+            )
+        for key, image in self.images().items():
+            for ann in _condition_annotations(image):
+                self.conn.deleteObject(ann._obj)
+            if (image_conditions := conditions.get(key)) is None:
+                logger.debug(
+                    f"Image {key} not in metadata (may be marked as "
+                    "Empty), skipping annotation."
+                )
+                continue
+            add_map_annotations(
+                self.conn,
+                image,
+                dict(image_conditions),
+                ns=OmeroScreenNS.METADATA,
+            )
+
+    def first_image_meta(self) -> ImageMeta | None:
+        """Channels and pixel size of the images, which must all agree.
+
+        Raises:
+            MetadataValidationError: If the images differ in channel count or
+                pixel size, or an image belongs to a plate (run the plate).
+        """
+        ids = [int(k) for k in self.images()]
+        if not ids:
+            return None
+        params = ParametersI()
+        params.add("ids", rlist([rlong(i) for i in ids]))
+        query = self.conn.getQueryService()
+        rows = query.projection(
+            "select p.image.id, p.sizeC, p.physicalSizeX.value, "
+            "p.physicalSizeY.value from Pixels p where p.image.id in (:ids)",
+            params,
+            self.conn.SERVICE_OPTS,
+        )
+        metas = {
+            int(row[0].val): ImageMeta(
+                size_c=int(row[1].val),
+                pixel_size_x=None if row[2] is None else float(row[2].val),
+                pixel_size_y=None if row[3] is None else float(row[3].val),
+            )
+            for row in rows
+        }
+        in_plates = query.projection(
+            "select ws.image.id from WellSample ws where ws.image.id in (:ids)",
+            params,
+            self.conn.SERVICE_OPTS,
+        )
+        if in_plates:
+            plate_images = sorted({int(r[0].val) for r in in_plates})
+            raise MetadataValidationError(
+                f"Images of dataset {self.plate_id} belong to a plate: "
+                f"{', '.join(map(str, plate_images))}. Run the plate "
+                "(with --well) instead.",
+                logger,
+            )
+        check_uniform_images(metas, self.plate_id)
+        return metas[ids[0]]
+
+
+def check_uniform_images(metas: Mapping[int, ImageMeta], run_id: int) -> None:
+    """Check that every image has the first image's channels and pixel size.
+
+    Pixel sizes are compared to 0.001 µm.
+
+    Raises:
+        MetadataValidationError: Listing the images that differ.
+    """
+    if not metas:
+        return
+
+    def signature(meta: ImageMeta) -> tuple[int, float | None, float | None]:
+        return (
+            meta.size_c,
+            None if meta.pixel_size_x is None else round(meta.pixel_size_x, 3),
+            None if meta.pixel_size_y is None else round(meta.pixel_size_y, 3),
+        )
+
+    first_id = min(metas)
+    expected = signature(metas[first_id])
+    if odd := sorted(i for i, m in metas.items() if signature(m) != expected):
+        details = ", ".join(
+            f"{i} (C={metas[i].size_c}, pixel size "
+            f"{signature(metas[i])[1]} x {signature(metas[i])[2]})"
+            for i in odd
+        )
+        raise MetadataValidationError(
+            f"The images of dataset {run_id} must have the same channels and "
+            f"pixel size as image {first_id} (C={expected[0]}, pixel size "
+            f"{expected[1]} x {expected[2]}); these differ: {details}",
+            logger,
+        )
+
+
+def _condition_annotations(image: Any) -> list[MapAnnotationWrapper]:
+    """The image's metadata map annotations that are not mask/MIP pointers."""
+    return [
+        ann
+        for ann in image.listAnnotations(ns=OmeroScreenNS.METADATA)
+        if isinstance(ann, MapAnnotationWrapper)
+        and not {k for k, _ in ann.getValue()} & IMAGE_POINTER_KEYS
+    ]
+
+
+def _conditions(image: Any) -> dict[str, Any]:
+    """An image's conditions, from its non-pointer metadata annotations."""
+    conditions: dict[str, Any] = {}
+    for ann in _condition_annotations(image):
+        conditions.update(dict(ann.getValue()))
+    return conditions
 
 
 def upload_images(
@@ -553,4 +790,11 @@ def _length(value: Any) -> float | None:
     return None if value is None else float(value.getValue())
 
 
-__all__ = ["OmeroBackend", "flatfield_image_name", "upload_images"]
+__all__ = [
+    "IMAGE_POINTER_KEYS",
+    "OmeroBackend",
+    "OmeroDatasetBackend",
+    "check_uniform_images",
+    "flatfield_image_name",
+    "upload_images",
+]

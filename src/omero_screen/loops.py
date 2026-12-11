@@ -35,7 +35,11 @@ import pandas as pd
 from loguru import logger
 from matplotlib.figure import Figure
 from omero.gateway import BlitzGateway
-from omero_utils.message import PlateDataError, WellAnnotationError
+from omero_utils.message import (
+    PlateDataError,
+    PlateNotFoundError,
+    WellAnnotationError,
+)
 from omero_utils.stitching import (
     get_overlap,
     positions_to_offsets,
@@ -46,13 +50,16 @@ from omero_utils.stitching import (
 )
 
 from omero_screen.backends.base import (
+    PLATE,
     Backend,
+    MetadataStore,
     RunInfo,
+    RunKind,
     Source,
     Store,
     UnitInfo,
 )
-from omero_screen.backends.omero import OmeroBackend
+from omero_screen.backends.omero import OmeroBackend, OmeroDatasetBackend
 from omero_screen.gallery_figure import create_gallery
 from omero_screen.general_functions import filter_segmentation, scale_img
 from omero_screen.image_analysis import (
@@ -108,6 +115,98 @@ def plate_loop(
     )
 
 
+def dataset_loop(
+    conn: BlitzGateway,
+    dataset_id: int,
+    segmentation_mode: bool = False,
+    delete_existing: bool = False,
+    images: Sequence[str] | None = None,
+) -> tuple[
+    pd.DataFrame, pd.DataFrame | None, pd.DataFrame, dict[str, Figure] | None
+]:
+    """Process an OMERO Dataset: :func:`run_loop` on an :class:`OmeroDatasetBackend`.
+
+    Each image is a unit with its conditions on the Image; channels and
+    results are on the Dataset. ``images`` (image ids) is an ``--image`` run,
+    the counterpart of ``--well``. See :func:`run_loop` for the arguments.
+    """
+    return run_loop(
+        OmeroDatasetBackend(conn, dataset_id),
+        segmentation_mode=segmentation_mode,
+        delete_existing=delete_existing,
+        wells=images,
+        make_classifiers=lambda: _create_classifiers(conn, segmentation_mode),
+    )
+
+
+def has_metadata(store: MetadataStore) -> bool:
+    """Whether a run has metadata: an attached sheet or a stored channel map.
+
+    A ``--screen`` / ``--project`` batch skips runs without it.
+    """
+    return store.load_metadata_sheet() is not None or bool(
+        store.read_run_metadata()
+    )
+
+
+#: Batch containers: their OMERO type, their children's type, and the backend
+#: that checks a child for metadata.
+_BATCHES: dict[str, tuple[str, str, type[OmeroBackend]]] = {
+    "screen": ("Screen", "Plate", OmeroBackend),
+    "project": ("Project", "Dataset", OmeroDatasetBackend),
+}
+
+
+def expand_runs(
+    conn: BlitzGateway, id_type: str, ids: Sequence[int]
+) -> list[tuple[str, int]]:
+    """The runs for the command line's IDs, as ``(OMERO type, id)``.
+
+    Plates and datasets are runs themselves. A screen expands to its plates
+    and a project to its datasets, in id order; a child without metadata (no
+    Excel file and no channel annotation) is skipped with a WARNING.
+
+    Args:
+        conn: An open OMERO connection.
+        id_type: ``plate``, ``dataset``, ``screen`` or ``project``.
+        ids: The IDs given.
+
+    Raises:
+        PlateNotFoundError: If a screen or project does not exist.
+    """
+    if id_type in ("plate", "dataset"):
+        return [(id_type.capitalize(), int(i)) for i in ids]
+    container, child, backend_type = _BATCHES[id_type]
+    runs: list[tuple[str, int]] = []
+    for container_id in ids:
+        obj = conn.getObject(container, container_id)
+        if obj is None:
+            raise PlateNotFoundError(
+                f"{container} {container_id} not found", logger
+            )
+        children = sorted(obj.listChildren(), key=lambda c: int(c.getId()))
+        if not children:
+            logger.warning(
+                f"{container} {container_id} has no {child.lower()}s"
+            )
+        selected: list[int] = []
+        for c in children:
+            if has_metadata(backend_type(conn, int(c.getId()))):
+                selected.append(int(c.getId()))
+            else:
+                logger.warning(
+                    f"{child} {c.getId()} ({c.getName()}) of "
+                    f"{container.lower()} {container_id} has no metadata "
+                    "(no Excel file, no channel annotation): skipped."
+                )
+        logger.info(
+            f"{container} {container_id}: running {child.lower()}s "
+            f"{', '.join(map(str, selected)) or 'none'}"
+        )
+        runs.extend((child, i) for i in selected)
+    return runs
+
+
 def run_loop(
     backend: Backend,
     segmentation_mode: bool = False,
@@ -120,7 +219,7 @@ def run_loop(
 ) -> tuple[
     pd.DataFrame, pd.DataFrame | None, pd.DataFrame, dict[str, Figure] | None
 ]:
-    """Process a run (a plate): metadata, flatfield, wells, results.
+    """Process a run (a plate or a dataset): metadata, flatfield, units, results.
 
     Everything is read from and written to ``backend``; nothing here knows
     where the data lives.
@@ -129,6 +228,7 @@ def run_loop(
         backend: The run's images, metadata and results store.
         segmentation_mode: Only perform image segmentation
         stitch_mode: Run stitched-well segmentation instead of per-field
+            (plates only)
         delete_existing: Delete the plate's stored segmentation masks before
             running, forcing a fresh segmentation. Without this, both the
             stitched and per-field paths reuse whatever masks are already
@@ -146,11 +246,19 @@ def run_loop(
         dictionary of matplotlib figures of the inference gallery keyed by class (can be None)
     """
     plate_id = backend.run_id
-    logger.info(f"Processing plate {plate_id}")
     bench = get_benchmark()
 
     with bench.stage("metadata_parsing"):
         metadata = MetadataParser(backend, plate_id)
+        kind = metadata.kind
+        logger.info(f"Processing {kind.run} {plate_id}")
+        if stitch_mode and kind != PLATE:
+            raise PlateDataError(
+                f"--stitch needs a plate: stitching assembles a well's "
+                f"fields from their stage positions, and a {kind.run}'s "
+                f"{kind.unit}s have none.",
+                logger,
+            )
         metadata.manage_metadata(wells=wells)
     selected_wells = metadata.selected_wells
     logger.debug("Channel Metadata: {}", metadata.channel_data)
@@ -185,14 +293,14 @@ def run_loop(
         # also removes duplicate masks accumulated by older runs.
         if selected_wells is None:
             logger.info(
-                f"--delete: removing existing segmentation masks for plate {plate_id}"
+                f"--delete: removing existing segmentation masks for {kind.run} {plate_id}"
             )
             with bench.stage("delete_masks"):
                 backend.delete_masks()
         else:
             logger.info(
-                f"--delete: removing existing segmentation masks for wells "
-                f"{', '.join(selected_wells)}"
+                f"--delete: removing existing segmentation masks for "
+                f"{kind.unit}s {', '.join(selected_wells)}"
             )
             assert selected_units is not None
             image_ids = {f.image_id for u in selected_units for f in u.fields}
@@ -228,7 +336,7 @@ def run_loop(
     logger.debug("Final data columns: {}", df_final.columns)
 
     old_final, old_quality = (
-        _download_plate_results(backend, plate_id, selected_wells)
+        _download_plate_results(backend, plate_id, selected_wells, kind)
         if selected_wells is not None
         else (None, None)
     )
@@ -241,6 +349,7 @@ def run_loop(
             units=selected_wells or (),
             old_final=old_final,
             old_quality=old_quality,
+            kind=kind,
         )
     df_final, df_final_cc, df_quality_control = (
         tables.final,
@@ -254,6 +363,7 @@ def run_loop(
             backend,
             backend.units(selected_wells or metadata.well_data["Well"]),
             df_final_cc,
+            kind,
         )
 
     with bench.stage("save_results"):
@@ -264,6 +374,7 @@ def run_loop(
             df_quality_control,
             dict_gallery,
             galleries_on_plate=selected_wells is None,
+            kind=kind,
         )
     _remove_intermediate_well_results(backend, backend.units(selected_wells))
     return df_final, df_final_cc, df_quality_control, dict_gallery
@@ -280,13 +391,16 @@ def _print_device_info() -> None:
 
 
 def _download_plate_results(
-    store: Store, plate_id: int, positions: Sequence[str]
+    store: Store,
+    plate_id: int,
+    positions: Sequence[str],
+    kind: RunKind = PLATE,
 ) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
-    """Download the plate's ``final_data.csv`` and ``quality_ctr.csv``.
+    """Download the run's ``final_data.csv`` and ``quality_ctr.csv``.
 
-    Used by a ``--well`` run before merging its rows in. Files are found by
-    exact name. If the plate has results, a WARNING is logged when they come
-    from another pipeline version.
+    Used by a ``--well`` / ``--image`` run before merging its rows in. Files
+    are found by exact name. If the run has results, a WARNING is logged
+    when they come from another pipeline version.
 
     Returns:
         The two tables; None for a table the plate does not have.
@@ -296,11 +410,12 @@ def _download_plate_results(
     final = store.load_table(None, "final_data.csv")
     if final is None:
         logger.info(
-            f"Plate {plate_id} has no results yet; the results of wells "
-            f"{', '.join(positions)} become the plate's results."
+            f"{kind.run.capitalize()} {plate_id} has no results yet; the "
+            f"results of {kind.unit}s {', '.join(positions)} become the "
+            f"{kind.run}'s results."
         )
         return None, None
-    warn_if_results_from_other_version(store, plate_id)
+    warn_if_results_from_other_version(store, plate_id, kind.run)
     return final, store.load_table(None, "quality_ctr.csv")
 
 
@@ -1630,6 +1745,8 @@ def _well_loop(
                         image,
                         metadata,
                         image_classifier=image_classifier,
+                        unit_label=unit.label,
+                        kind=run.kind,
                     )
                 df_well = pd.concat([df_well, image_props.image_df])
                 df_well_quality = pd.concat(
@@ -1642,14 +1759,18 @@ def _well_loop(
 
 
 def _add_welldata(
-    store: Store, units: list[UnitInfo], df_final: pd.DataFrame
+    store: Store,
+    units: list[UnitInfo],
+    df_final: pd.DataFrame,
+    kind: RunKind = PLATE,
 ) -> None:
-    """Store a QC figure per well.
+    """Store a QC figure per unit (well or image), named by its key.
 
     Args:
         store: Where the run's results are stored.
-        units: The wells.
+        units: The wells (or images).
         df_final: DataFrame containing the final data
+        kind: Which column holds the unit keys.
     """
     # Import here to avoid pulling matplotlib/seaborn at module import time
     # when only running segmentation-mode pipelines.
@@ -1662,13 +1783,19 @@ def _add_welldata(
     attached = 0
     for unit in units:
         well_pos = unit.key
-        well_df = df_final[df_final["well"] == well_pos]
+        well_df = df_final[
+            df_final[kind.final_key_column].astype(str) == well_pos
+        ]
         n_cells = len(well_df)
         if n_cells > 100:
             try:
                 fig = well_qc_plot(
-                    df=well_df,
-                    title=_well_qc_title(well_pos, well_df),
+                    # The cell-cycle bars group by plate_id; a dataset's
+                    # rows carry dataset_id instead.
+                    df=well_df
+                    if "plate_id" in well_df
+                    else well_df.assign(plate_id=well_df[kind.run_id_column]),
+                    title=_well_qc_title(unit.label, well_df, kind),
                     save=False,
                 )
             except Exception as exc:  # noqa: BLE001
@@ -1714,7 +1841,9 @@ _WELL_TITLE_EXCLUDE = {
 }
 
 
-def _well_qc_title(well_pos: str, well_df: pd.DataFrame) -> str:
+def _well_qc_title(
+    well_pos: str, well_df: pd.DataFrame, kind: RunKind = PLATE
+) -> str:
     """Build a descriptive title for the per-well QC combplot.
 
     Pulls categorical metadata from ``well_df`` (cell_line, drug, siRNA, …)
@@ -1722,8 +1851,9 @@ def _well_qc_title(well_pos: str, well_df: pd.DataFrame) -> str:
     as are columns that vary cell-to-cell within a well.
     """
     bits: list[str] = []
+    exclude = _WELL_TITLE_EXCLUDE | kind.title_columns
     for col in well_df.columns:
-        if col in _WELL_TITLE_EXCLUDE:
+        if col in exclude:
             continue
         if col.startswith(("intensity_", "area_", "integrated_int_")):
             continue
@@ -1762,6 +1892,7 @@ def _save_results(
     df_quality_control: pd.DataFrame,
     dict_gallery: dict[str, Figure] | None,
     galleries_on_plate: bool = True,
+    kind: RunKind = PLATE,
 ) -> None:
     """Store the plate's results.
 
@@ -1774,6 +1905,7 @@ def _save_results(
         galleries_on_plate: Replace the plate's inference galleries. False
             for a ``--well`` run, whose galleries go on the wells and which
             must leave the plate's galleries alone.
+        kind: Which column of the quality table names the units.
     """
     logger.info("Removing previous results from OMERO")
     # Delete only the files this run replaces. Other attachments on the plate
@@ -1794,7 +1926,9 @@ def _save_results(
 
     # load quality control figure
     store.save_figure(
-        None, "quality_ctr", quality_control_fig(df_quality_control)
+        None,
+        "quality_ctr",
+        quality_control_fig(df_quality_control, kind.quality_unit_column),
     )
     # load inference gallery
     if galleries_on_plate and dict_gallery is not None:

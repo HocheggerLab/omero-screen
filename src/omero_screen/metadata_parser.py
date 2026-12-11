@@ -44,7 +44,12 @@ from omero_utils.message import (
 from rich.panel import Panel
 from rich.table import Table
 
-from omero_screen.backends.base import ImageMeta, MetadataStore
+from omero_screen.backends.base import (
+    PLATE,
+    ImageMeta,
+    MetadataStore,
+    RunKind,
+)
 from omero_screen.config import get_console
 
 if TYPE_CHECKING:
@@ -199,26 +204,83 @@ def normalise_well_position(well: str) -> str:
 
 #: ``channel_data`` maps channel name -> index (as a string).
 ChannelData = dict[str, str]
-#: ``well_data`` maps a key to one value per well; ``Well`` holds the wells.
+#: ``well_data`` maps a key to one value per unit; ``Well`` holds the unit
+#: keys, whatever the units are (well positions, or image ids of a dataset).
 WellData = dict[str, list[Any]]
+
+
+def _image_id_key(value: Any) -> str:
+    """An ``Image_ID`` cell as a unit key: ``12``, ``12.0`` and ``"12"`` → ``"12"``.
+
+    Anything else is returned as a stripped string, so the "not in the run"
+    check reports it as given.
+    """
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+def _unit_key_column(
+    df: pd.DataFrame, kind: RunKind, unit_keys: Sequence[str] | None
+) -> pd.DataFrame:
+    """Sheet2 with its key column as ``Well`` (the unit keys), whatever the kind.
+
+    A dataset's sheet is keyed by ``Image_ID`` (an ``Image`` name column is
+    for the reader and dropped). With ``kind.one_row_sheet``, a single row
+    without a key column applies to every unit in ``unit_keys``.
+    """
+    if kind.sheet_key == "Well" and "Well" in df.columns:
+        return df
+    if kind.sheet_key != "Well":
+        df = df.drop(columns=["Image"], errors="ignore")
+    if kind.sheet_key in df.columns:
+        df = df.rename(columns={kind.sheet_key: "Well"})
+        df["Well"] = [_image_id_key(v) for v in df["Well"]]
+        return df
+    if kind.one_row_sheet and len(df) == 1 and unit_keys is not None:
+        logger.info(
+            f"Sheet2 has one row and no {kind.sheet_key} column: its "
+            f"conditions apply to all {len(unit_keys):d} {kind.unit}s."
+        )
+        expanded = df.loc[df.index.repeat(len(unit_keys))].reset_index(
+            drop=True
+        )
+        expanded.insert(0, "Well", list(unit_keys))
+        return expanded
+    raise ExcelParsingError(
+        f"Sheet2 has no {kind.sheet_key!r} column"
+        + (
+            " (only a single-row sheet may omit it)"
+            if kind.one_row_sheet
+            else ""
+        ),
+        logger,
+    )
 
 
 def sheet_to_metadata(
     sheets: Mapping[str, pd.DataFrame] | None,
+    kind: RunKind = PLATE,
+    unit_keys: Sequence[str] | None = None,
 ) -> tuple[ChannelData, WellData, list[str]]:
-    """Read the channel map and the well conditions from a metadata sheet.
+    """Read the channel map and the unit conditions from a metadata sheet.
 
     Args:
         sheets: Sheet name -> table; ``Sheet1`` has ``Channels`` and
-            ``Index`` columns, ``Sheet2`` one row per well (``Well``,
-            ``cell_line``, conditions).
+            ``Index`` columns, ``Sheet2`` one row per unit (``Well`` for a
+            plate, ``Image_ID`` for a dataset; ``cell_line``, conditions).
+        kind: What the units are, which names Sheet2's key column.
+        unit_keys: All of the run's units, for a single-row dataset sheet.
 
     Returns:
-        ``(channel_data, well_data, empty_wells)``. Wells whose cell line is
-        ``Empty`` are left out of ``well_data`` and listed in ``empty_wells``.
+        ``(channel_data, well_data, empty_wells)``. ``well_data["Well"]``
+        holds the unit keys. Units whose cell line is ``Empty`` are left out
+        of ``well_data`` and listed in ``empty_wells``.
 
     Raises:
-        ExcelParsingError: If the sheets are not exactly Sheet1 and Sheet2.
+        ExcelParsingError: If the sheets are not exactly Sheet1 and Sheet2,
+            or a dataset's Sheet2 has no ``Image_ID`` column and more than
+            one row.
     """
     if not sheets or list(sheets.keys()) != ["Sheet1", "Sheet2"]:
         raise ExcelParsingError(
@@ -230,7 +292,9 @@ def sheet_to_metadata(
         channels["Channels"][i]: str(channels["Index"][i])
         for i in range(len(channels["Channels"]))
     }
-    df = _normalize_cell_line_column(sheets["Sheet2"])
+    df = _normalize_cell_line_column(
+        _unit_key_column(sheets["Sheet2"], kind, unit_keys)
+    )
     empty_mask = df["cell_line"].astype(str).str.strip() == "Empty"
     empty_wells = df.loc[empty_mask, "Well"].tolist()
     df = df[~empty_mask]
@@ -362,6 +426,7 @@ def validate_well_data(
     well_data: Mapping[str, Any],
     unit_keys: Collection[str],
     empty_wells: Collection[str] = (),
+    kind: RunKind = PLATE,
 ) -> list[str]:
     """Check ``well_data``'s shape and its wells against the run's wells.
 
@@ -375,7 +440,9 @@ def validate_well_data(
         unit_keys: All of the run's wells.
         empty_wells: Wells marked ``Empty``; they are not expected in
             ``well_data``.
+        kind: What the units are called in the messages (wells, images).
     """
+    units = kind.unit.capitalize() + "s"
     errors = []
     if missing_keys := {"Well", "cell_line"} - well_data.keys():
         errors.append(
@@ -407,15 +474,17 @@ def validate_well_data(
         w for w in metadata_wells if metadata_wells.count(w) > 1
     }:
         errors.append(
-            f"Duplicate wells in metadata: {', '.join(sorted(duplicates))}"
+            f"Duplicate {units.lower()} in metadata: "
+            f"{', '.join(sorted(duplicates))}"
         )
     if extra_wells := set(metadata_wells) - actual_wells:
         errors.append(
-            f"Extra wells in metadata: {', '.join(sorted(extra_wells))}"
+            f"Extra {units.lower()} in metadata: "
+            f"{', '.join(sorted(extra_wells))}"
         )
     if unlisted := actual_wells - set(metadata_wells):
         logger.warning(
-            f"Wells not listed in the metadata are skipped: "
+            f"{units} not listed in the metadata are skipped: "
             f"{', '.join(sorted(unlisted))}"
         )
     return errors
@@ -426,14 +495,17 @@ def check_selected_wells(
     unit_keys: Collection[str],
     well_data: Mapping[str, Any],
     run_id: int,
+    kind: RunKind = PLATE,
 ) -> list[str]:
-    """Normalise the wells of a ``--well`` run and check they can be run.
+    """Normalise the units of a ``--well`` / ``--image`` run and check them.
 
     Args:
         wells: Well positions as given on the command line.
         unit_keys: All of the run's wells.
         well_data: The run's validated well metadata.
         run_id: The run, for messages.
+        kind: What the units are (wells are normalised, ``a01`` -> ``A1``;
+            image ids are only stripped).
 
     Returns:
         The normalised positions (``a01`` -> ``A1``), duplicates removed,
@@ -443,23 +515,32 @@ def check_selected_wells(
         MetadataValidationError: If a well is not in the run, or has no
             metadata (unannotated or ``Empty``).
     """
-    selected = list(dict.fromkeys(normalise_well_position(w) for w in wells))
+    normalise = (
+        normalise_well_position if kind.unit == "well" else _image_id_key
+    )
+    selected = list(dict.fromkeys(normalise(w) for w in wells))
+    option = f"--{kind.unit}"
+    units = kind.unit.capitalize() + "s"
     if not selected:
-        raise MetadataValidationError("No wells given for --well", logger)
+        raise MetadataValidationError(
+            f"No {kind.unit}s given for {option}", logger
+        )
     on_plate = set(unit_keys)
     errors = []
     if missing := [w for w in selected if w not in on_plate]:
-        errors.append(f"Wells not on plate {run_id}: {', '.join(missing)}")
+        errors.append(
+            f"{units} not on {kind.run} {run_id}: {', '.join(missing)}"
+        )
     if unannotated := [
         w for w in selected if w in on_plate and w not in well_data["Well"]
     ]:
         errors.append(
-            f"Wells without metadata (unannotated or Empty): "
+            f"{units} without metadata (unannotated or Empty): "
             f"{', '.join(unannotated)}"
         )
     if errors:
         raise MetadataValidationError("; ".join(errors), logger)
-    logger.info(f"--well run on plate {run_id}: {', '.join(selected)}")
+    logger.info(f"{option} run on {kind.run} {run_id}: {', '.join(selected)}")
     return selected
 
 
@@ -516,15 +597,18 @@ class MetadataParser:
     Attributes:
         store: Where the metadata lives.
         plate_id (int): The run.
+        kind (RunKind): What the run and its units are (plate of wells,
+            dataset of images); from the store.
         excel_file (bool): Whether the metadata came from an attached sheet.
         channel_data (dict[str, str]): Channel name -> index.
         channel_roles (dict[str, str]): Role (``"nucleus"``, ``"cell"``) ->
             channel name in :attr:`channel_data`
             (see :func:`resolve_channel_roles`).
-        well_data (dict[str, Any]): Key -> one value per well, with ``Well``.
+        well_data (dict[str, Any]): Key -> one value per unit; ``Well``
+            holds the unit keys (well positions or image ids).
         pixel_size (float): Pixel size in micrometres (first image).
-        selected_wells: Normalised wells of a ``--well`` run; None for the
-            whole run.
+        selected_wells: Normalised units of a ``--well`` / ``--image`` run;
+            None for the whole run.
     """
 
     def __init__(
@@ -546,6 +630,7 @@ class MetadataParser:
             source = OmeroBackend(source, plate_id)
         self.store: MetadataStore = source
         self.plate_id: int = plate_id
+        self.kind: RunKind = getattr(source, "kind", PLATE)
         self._check_plate()
         self.excel_file: bool = False
         self.channel_data: ChannelData = {}
@@ -557,13 +642,16 @@ class MetadataParser:
 
     def _check_plate(self) -> None:
         try:
-            self.store.run_info()
+            self.kind = self.store.run_info().kind
         except KeyError:
             raise PlateNotFoundError(
-                f"A plate with id {self.plate_id} was not found!", logger
+                f"A {self.kind.run} with id {self.plate_id} was not found!",
+                logger,
             ) from None
         log_success(
-            SUCCESS_STYLE, f"Found plate with id {self.plate_id}", logger
+            SUCCESS_STYLE,
+            f"Found {self.kind.run} with id {self.plate_id}",
+            logger,
         )
 
     def manage_metadata(self, wells: Sequence[str] | None = None) -> None:
@@ -574,7 +662,8 @@ class MetadataParser:
         written to the annotations and removed.
 
         Args:
-            wells: Well positions of a ``--well`` run (e.g. ``["A1", "B12"]``).
+            wells: Units of a ``--well`` / ``--image`` run (well positions,
+                e.g. ``["A1", "B12"]``, or image ids).
                 Such a run reads the existing annotations and writes no
                 metadata, so an attached sheet is an error: it would rewrite
                 the whole plate's metadata. Every well must be on the plate
@@ -586,28 +675,29 @@ class MetadataParser:
                 Excel file attached, or with a well that is missing or has no
                 metadata, or for invalid metadata.
         """
+        run, unit = self.kind.run, self.kind.unit
         sheet = self.store.load_metadata_sheet()
         if wells is not None and sheet is not None:
             raise MetadataValidationError(
-                f"An Excel metadata file is attached to plate {self.plate_id}. "
-                "A --well run reads the existing well annotations and cannot "
-                "apply it, because the sheet would rewrite the metadata of the "
-                "whole plate. Run the full plate to apply the sheet, or remove "
-                "the Excel file.",
+                f"An Excel metadata file is attached to {run} {self.plate_id}. "
+                f"A --{unit} run reads the existing {unit} annotations and "
+                "cannot apply it, because the sheet would rewrite the metadata "
+                f"of the whole {run}. Run the full {run} to apply the sheet, "
+                "or remove the Excel file.",
                 logger,
             )
-        self._load(sheet)
         unit_keys = self.store.unit_keys()
+        self._load(sheet, unit_keys)
         image_meta = self.store.first_image_meta()
         self._validate(unit_keys, image_meta)
         if wells is not None:
             self.selected_wells = check_selected_wells(
-                wells, unit_keys, self.well_data, self.plate_id
+                wells, unit_keys, self.well_data, self.plate_id, self.kind
             )
         self.pixel_size = pixel_size_from(image_meta)
         log_success(
             SUCCESS_STYLE,
-            f"The images in plate {self.plate_id} have a pixel size of {self.pixel_size} micrometers",
+            f"The images in {run} {self.plate_id} have a pixel size of {self.pixel_size} micrometers",
             logger,
         )
         if self.excel_file:
@@ -618,18 +708,25 @@ class MetadataParser:
             self.store.delete_metadata_sheet()
             log_success(
                 SUCCESS_STYLE,
-                f"Metadata parsed from Excel file and transferred to plate {self.plate_id}",
+                f"Metadata parsed from Excel file and transferred to {run} {self.plate_id}",
                 logger,
             )
         else:
             log_success(
                 SUCCESS_STYLE,
-                f"Metadata parsed from plate {self.plate_id}",
+                f"Metadata parsed from {run} {self.plate_id}",
                 logger,
             )
 
-    def _load(self, sheet: Mapping[str, pd.DataFrame] | None) -> None:
+    def _load(
+        self,
+        sheet: Mapping[str, pd.DataFrame] | None,
+        unit_keys: Sequence[str] = (),
+    ) -> None:
         """Fill channel_data and well_data from the sheet or the annotations.
+
+        ``unit_keys`` (all of the run's units) expand a single-row dataset
+        sheet onto every image.
 
         Raises:
             ExcelParsingError: If the sheet cannot be read.
@@ -639,7 +736,7 @@ class MetadataParser:
             self.excel_file = True
             log_success(
                 SUCCESS_STYLE,
-                f"Found Excel file attachment on plate {self.plate_id}",
+                f"Found Excel file attachment on {self.kind.run} {self.plate_id}",
                 logger,
             )
             try:
@@ -647,7 +744,7 @@ class MetadataParser:
                     self.channel_data,
                     self.well_data,
                     self._empty_well_positions,
-                ) = sheet_to_metadata(sheet)
+                ) = sheet_to_metadata(sheet, self.kind, list(unit_keys))
             except Exception as e:
                 raise ExcelParsingError(
                     f"Failed to parse Excel file: {str(e)}", logger
@@ -657,7 +754,7 @@ class MetadataParser:
         if not channel_data:
             raise ChannelAnnotationError(
                 "Failed to parse channel annotations: "
-                "No channel annotations found on plate",
+                f"No channel annotations found on {self.kind.run}",
                 logger,
             )
         self.channel_data = channel_data
@@ -680,7 +777,10 @@ class MetadataParser:
         errors.extend(channel_errors)
         errors.extend(
             validate_well_data(
-                self.well_data, unit_keys, self._empty_well_positions
+                self.well_data,
+                unit_keys,
+                self._empty_well_positions,
+                self.kind,
             )
         )
         if len(errors) == 1:
@@ -693,7 +793,7 @@ class MetadataParser:
             )
         log_success(
             SUCCESS_STYLE,
-            f"Metadata validation passed for plate {self.plate_id}",
+            f"Metadata validation passed for {self.kind.run} {self.plate_id}",
             logger,
         )
         self._display_metadata()
@@ -706,7 +806,9 @@ class MetadataParser:
         for channel, index in self.channel_data.items():
             channel_table.add_row(channel, str(index))
         well_table = _two_column_table(
-            "Well Data Summary", "Key", "Unique Values"
+            f"{self.kind.unit.capitalize()} Data Summary",
+            "Key",
+            "Unique Values",
         )
         well_table.add_column("Count", style="yellow")
         for key, values in self.well_data.items():
@@ -721,11 +823,15 @@ class MetadataParser:
             Panel(channel_table, title="Channel Data", border_style="cyan")
         )
         get_console().print(
-            Panel(well_table, title="Well Data Summary", border_style="cyan")
+            Panel(
+                well_table,
+                title=f"{self.kind.unit.capitalize()} Data Summary",
+                border_style="cyan",
+            )
         )
 
     def well_conditions(self, well_id: str) -> dict[str, Any]:
-        """The conditions of well ``well_id`` (e.g. ``A1``).
+        """The conditions of unit ``well_id`` (e.g. well ``A1``, or an image id).
 
         Raises:
             ValueError: If the well is not in the metadata.

@@ -5,11 +5,14 @@ See :mod:`omero_screen.backends.base` for the contract and
 """
 
 from omero_screen.backends.base import (
+    DATASET,
+    PLATE,
     Backend,
     FieldInfo,
     ImageMeta,
     MetadataStore,
     RunInfo,
+    RunKind,
     Source,
     Store,
     Target,
@@ -17,11 +20,14 @@ from omero_screen.backends.base import (
 )
 
 __all__ = [
+    "DATASET",
+    "PLATE",
     "Backend",
     "FieldInfo",
     "ImageMeta",
     "MetadataStore",
     "RunInfo",
+    "RunKind",
     "Source",
     "Store",
     "Target",

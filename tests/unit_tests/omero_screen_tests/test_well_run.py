@@ -159,7 +159,7 @@ def test_download_reads_the_plates_tables_by_exact_name() -> None:
     assert final is not None and quality is not None
     assert final["name"].tolist() == ["final_data.csv"]
     assert quality["name"].tolist() == ["quality_ctr.csv"]
-    warn.assert_called_once_with(store, 1)
+    warn.assert_called_once_with(store, 1, "plate")
 
 
 def test_download_without_plate_results_is_none() -> None:

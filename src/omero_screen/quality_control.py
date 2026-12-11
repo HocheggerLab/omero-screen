@@ -17,15 +17,20 @@ import pandas as pd
 from matplotlib.figure import Figure
 
 
-def quality_control_fig(df: pd.DataFrame) -> Figure:
+def quality_control_fig(
+    df: pd.DataFrame, unit_column: str = "position"
+) -> Figure:
     """Plot the quality control data for each image position and channel.
 
     Args:
         df: Quality control data
+        unit_column: The column naming each unit (``position`` for a
+            plate's wells, ``image_name`` for a dataset's images).
 
     Returns:
         Quality control figure
     """
+    df = df.rename(columns={unit_column: "position"})
     df["position"] = df["position"].astype("category")
     medians = (
         df.groupby(["position", "channel"], observed=False)["intensity_median"]

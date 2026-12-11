@@ -10,10 +10,11 @@ Vocabulary, shared by every backend (see the vault note
 ``metadata_parser_updates``):
 
 - **run**: the container whose metadata defines a run and which holds its
-  results (a Plate; a Dataset later).
+  results (a Plate or a Dataset).
 - **unit**: what conditions are attached to and what is processed as one
-  piece (a Well; an Image later).
-- **field**: one acquired image of a unit (a WellSample's image).
+  piece (a Well, or an Image of a Dataset).
+- **field**: one acquired image of a unit (a WellSample's image; an Image is
+  its own single field).
 
 Everything here is plain data: backends translate their own objects into
 these types, and nothing downstream holds a connection or a wrapper object.
@@ -60,24 +61,116 @@ class FieldInfo:
 
 @dataclass(frozen=True)
 class UnitInfo:
-    """A processing unit (a well) and its fields, in acquisition order."""
+    """A processing unit (a well or an image) and its fields, in order.
+
+    Attributes:
+        key: The unit's key: the well position (``A1``) or the image id as
+            a string. Metadata sheets, annotations and ``--well`` /
+            ``--image`` name units by it.
+        unit_id: The unit's id in its backend.
+        fields: The unit's fields, in acquisition order.
+        name: The unit's display name, if it differs from ``key`` (an
+            image's name); see :attr:`label`.
+    """
 
     key: str
     unit_id: int
     fields: tuple[FieldInfo, ...] = field(default_factory=tuple)
+    name: str | None = None
+
+    @property
+    def label(self) -> str:
+        """The unit's name in tables and figures (its ``name`` or ``key``)."""
+        return self.key if self.name is None else self.name
+
+
+@dataclass(frozen=True)
+class RunKind:
+    """What a run and its units are called in messages, sheets and tables.
+
+    Attributes:
+        run: The run's noun (``plate``, ``dataset``).
+        unit: The unit's noun (``well``, ``image``).
+        sheet_key: Sheet2's key column (``Well``, ``Image_ID``).
+        run_id_column: The run id column of every table.
+        unit_column: ``final_data``'s column with the unit's label.
+        unit_id_column: ``final_data``'s column with the unit's id, or None
+            when the per-row ``image_id`` already is the unit id.
+        quality_unit_column: ``quality_ctr``'s column with the unit's label.
+        final_key_column: ``final_data``'s column whose values (as strings)
+            are unit keys; a ``--well`` / ``--image`` run replaces rows by it.
+        quality_key_column: The same for ``quality_ctr``.
+        one_row_sheet: A Sheet2 with one row and no ``sheet_key`` column
+            applies to every unit.
+    """
+
+    run: str
+    unit: str
+    sheet_key: str
+    run_id_column: str
+    unit_column: str
+    unit_id_column: str | None
+    quality_unit_column: str
+    final_key_column: str
+    quality_key_column: str
+    one_row_sheet: bool = False
+
+    @property
+    def title_columns(self) -> frozenset[str]:
+        """The identity columns (not conditions) of this kind's tables."""
+        cols = {
+            "experiment",
+            "image_id",
+            self.run_id_column,
+            self.unit_column,
+            self.quality_unit_column,
+        }
+        if self.unit_id_column is not None:
+            cols.add(self.unit_id_column)
+        return frozenset(cols)
+
+
+#: A Plate of Wells: the tables' columns as earlier versions wrote them.
+PLATE = RunKind(
+    run="plate",
+    unit="well",
+    sheet_key="Well",
+    run_id_column="plate_id",
+    unit_column="well",
+    unit_id_column="well_id",
+    quality_unit_column="position",
+    final_key_column="well",
+    quality_key_column="position",
+)
+
+#: A Dataset of Images: each image is a unit with one field (itself).
+DATASET = RunKind(
+    run="dataset",
+    unit="image",
+    sheet_key="Image_ID",
+    run_id_column="dataset_id",
+    unit_column="image_name",
+    unit_id_column=None,
+    quality_unit_column="image_name",
+    final_key_column="image_id",
+    quality_key_column="image_id",
+    one_row_sheet=True,
+)
 
 
 @dataclass(frozen=True)
 class RunInfo:
-    """The run (a plate).
+    """The run (a plate or a dataset).
 
     Attributes:
-        run_id: The run's id; ``plate_id`` in the tables.
+        run_id: The run's id (``plate_id`` / ``dataset_id`` in the tables).
         name: The run's name; ``experiment`` in the tables.
+        kind: What the run and its units are.
     """
 
     run_id: int
     name: str
+    kind: RunKind = PLATE
 
 
 @dataclass(frozen=True)

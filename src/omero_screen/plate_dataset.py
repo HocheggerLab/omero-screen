@@ -39,9 +39,14 @@ class PlateDataset:
     If the dataset does not exist, it will be created and linked to the project.
     The class also provides access to the dataset's ID for further operations.
 
+    A Dataset run gets its own analysis dataset the same way, named
+    ``dataset_<id>`` so it cannot collide with the analysis dataset of a plate
+    with the same id (plate ids and dataset ids overlap).
+
     Args:
         conn (BlitzGateway): An active OMERO connection.
-        plate_id (int): The unique identifier of the plate.
+        plate_id (int): The unique identifier of the plate (or dataset).
+        object_type: The run's OMERO type, ``Plate`` or ``Dataset``.
 
     Attributes:
         conn (BlitzGateway): The OMERO connection used for operations.
@@ -52,16 +57,27 @@ class PlateDataset:
         PlateDataError: If the plate is missing, or multiple datasets are found with the same name.
     """
 
-    def __init__(self, conn: BlitzGateway, plate_id: int):
+    def __init__(
+        self, conn: BlitzGateway, plate_id: int, object_type: str = "Plate"
+    ):
         """Initialize the PlateDataset instance.
 
         Args:
             conn (BlitzGateway): The OMERO connection.
-            plate_id (int): The ID of the plate.
+            plate_id (int): The ID of the plate (or dataset).
+            object_type: The run's OMERO type, ``Plate`` or ``Dataset``.
         """
         self.conn = conn
         self.plate_id = plate_id
+        self.object_type = object_type
         self.dataset_id = self._create_dataset()
+
+    @property
+    def dataset_name(self) -> str:
+        """The analysis dataset's name: ``<plate_id>``, or ``dataset_<id>``."""
+        if self.object_type == "Plate":
+            return str(self.plate_id)
+        return f"{self.object_type.lower()}_{self.plate_id}"
 
     def _create_dataset(self) -> int:
         """Create a new dataset or return the ID of an existing one.
@@ -81,10 +97,10 @@ class PlateDataset:
             PlateDataError: If the plate is missing, or multiple datasets are
                 found with the same name.
         """
-        plate = self.conn.getObject("Plate", self.plate_id)
+        plate = self.conn.getObject(self.object_type, self.plate_id)
         if plate is None:
             raise PlateDataError(
-                f"Plate missing: '{self.plate_id}'",
+                f"{self.object_type} missing: '{self.plate_id}'",
                 logger,
             )
 
@@ -121,7 +137,7 @@ class PlateDataset:
         if self.conn.getObject("Dataset", dataset_id) is not None:
             return dataset_id
         logger.warning(
-            f"Plate {self.plate_id} is annotated with dataset {dataset_id} which no longer exists; recreating the dataset."
+            f"{self.object_type} {self.plate_id} is annotated with dataset {dataset_id} which no longer exists; recreating the dataset."
         )
         return None
 
@@ -162,7 +178,7 @@ class PlateDataset:
         Raises:
             PlateDataError: If multiple datasets share the plate's name.
         """
-        dataset_name = str(self.plate_id)
+        dataset_name = self.dataset_name
         datasets = list(
             self.conn.getObjects(
                 "Dataset",
@@ -186,7 +202,7 @@ class PlateDataset:
             return int(dataset_id)
         else:
             obj = DatasetI()
-            obj.setName(rstring(self.plate_id))
+            obj.setName(rstring(dataset_name))
             obj = self.conn.getUpdateService().saveAndReturnObject(obj)
             new_dataset_id = obj.getId().val
             link = ProjectDatasetLinkI()
@@ -214,7 +230,7 @@ class PlateDataset:
         Args:
             dataset_id: The dataset ID to record on the plate.
         """
-        plate = self.conn.getObject("Plate", self.plate_id)
+        plate = self.conn.getObject(self.object_type, self.plate_id)
         existing = [
             ann
             for ann in plate.listAnnotations(ns=OmeroScreenNS.DATASET)

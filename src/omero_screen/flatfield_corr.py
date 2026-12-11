@@ -97,8 +97,16 @@ def generate_corr_dict(
     return ordered, figures
 
 
+#: Below this many fields the flatfield estimate is unreliable (a WARNING).
+MIN_FLATFIELD_FIELDS = 10
+
+
 def random_fields(source: Source) -> list[FieldInfo]:
     """Every field of the run, or a random 100 if there are more.
+
+    A run with fewer than :data:`MIN_FLATFIELD_FIELDS` fields (a small
+    dataset) gets a WARNING: the correction then follows the cells in those
+    few images rather than the illumination.
 
     Args:
         source: The run's images.
@@ -107,6 +115,12 @@ def random_fields(source: Source) -> list[FieldInfo]:
         The fields to sample the correction from.
     """
     fields = [f for unit in source.units() for f in unit.fields]
+    if len(fields) < MIN_FLATFIELD_FIELDS:
+        logger.warning(
+            f"Only {len(fields):d} images to estimate the flatfield "
+            f"correction from (fewer than {MIN_FLATFIELD_FIELDS:d}); it may "
+            "be unreliable."
+        )
     return fields if len(fields) <= 100 else random.sample(fields, 100)
 
 

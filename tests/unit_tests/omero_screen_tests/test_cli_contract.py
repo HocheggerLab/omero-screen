@@ -56,6 +56,8 @@ def test_default_argument_contract(parsed) -> None:
         "delete": False,
         "benchmark": False,
         "wells": None,
+        "id_type": "plate",
+        "images": None,
     }
     assert got["env"] == {
         "env": None,
@@ -331,6 +333,63 @@ class TestWell:
     def test_several_plates_is_a_usage_error(self, parsed) -> None:
         got = parsed(["1234", "5678", "--well", "A1"], expect_exit=2)
         assert "exactly one plate ID" in got["output"]
+
+
+# --------------------------------------------------------------------------
+# --screen / --dataset / --project / --image
+# --------------------------------------------------------------------------
+
+
+class TestIdTypes:
+    """The IDs are plates by default; one flag makes them another type."""
+
+    @pytest.mark.parametrize("flag", ["--screen", "--dataset", "--project"])
+    def test_flag_sets_the_id_type(self, parsed, flag) -> None:
+        got = parsed([flag, "5", "6"])
+        assert got["run"]["id_type"] == flag.removeprefix("--")
+        assert got["run"]["ids"] == [5, 6]
+
+    def test_the_last_type_flag_wins(self, parsed) -> None:
+        """Click's flag_value options share one destination."""
+        got = parsed(["--screen", "--dataset", "5"])
+        assert got["run"]["id_type"] == "dataset"
+
+    @pytest.mark.parametrize("flag", ["--dataset", "--project"])
+    @pytest.mark.parametrize("option", [["--stitch"], ["--track"]])
+    def test_datasets_refuse_stitch_and_track(
+        self, parsed, flag, option
+    ) -> None:
+        got = parsed([flag, "5", *option], expect_exit=2)
+        assert "cannot be combined with --stitch or --track" in got["output"]
+
+    def test_screen_allows_stitch(self, parsed) -> None:
+        got = parsed(["--screen", "5", "--stitch"])
+        assert got["run"]["stitch"] is True
+
+    def test_well_needs_a_plate(self, parsed) -> None:
+        got = parsed(["--dataset", "5", "--well", "A1"], expect_exit=2)
+        assert "exactly one plate ID" in got["output"]
+
+
+class TestImage:
+    """An --image run names images of exactly one dataset."""
+
+    def test_argparse_spelling(self, parsed) -> None:
+        got = parsed(["--dataset", "5", "--image", "101", "102"])
+        assert got["run"]["images"] == ["101", "102"]
+        assert got["run"]["ids"] == [5]
+
+    def test_click_spelling(self, parsed) -> None:
+        got = parsed(["--dataset", "5", "--image", "101", "--image", "102"])
+        assert got["run"]["images"] == ["101", "102"]
+
+    def test_needs_dataset(self, parsed) -> None:
+        got = parsed(["5", "--image", "101"], expect_exit=2)
+        assert "--image takes --dataset" in got["output"]
+
+    def test_needs_exactly_one_dataset(self, parsed) -> None:
+        got = parsed(["--dataset", "5", "6", "--image", "101"], expect_exit=2)
+        assert "exactly one dataset ID" in got["output"]
 
 
 # --------------------------------------------------------------------------

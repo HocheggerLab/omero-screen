@@ -3,7 +3,9 @@
 
 Running a plate is the whole point of the package: this module configures the
 environment from the command line, then hands the plate IDs to
-``omero_screen.loops.plate_loop``.
+``omero_screen.loops.plate_loop`` (Dataset IDs to
+``omero_screen.loops.dataset_loop``; ``--screen`` and ``--project`` expand to
+their plates and datasets).
 
 The exported :data:`cli` command is what Great Docs renders as CLI reference
 and what ``CliRunner`` drives in tests. Every heavy import — OMERO, Torch,
@@ -93,7 +95,7 @@ class ArgparseCompatCommand(click.Command):
 
 @click.command(
     cls=ArgparseCompatCommand,
-    variadic_options=("--inference", "--well"),
+    variadic_options=("--inference", "--well", "--image"),
     optional_value_options={"--track": TRACK_DEFAULT_MODEL},
     context_settings={"help_option_names": ["-h", "--help"]},
 )
@@ -132,6 +134,48 @@ class ArgparseCompatCommand(click.Command):
         "been annotated by an earlier run and have no Excel file attached. "
         "The wells' rows replace their old rows in the plate's results; "
         "inference galleries go on the wells. Takes exactly one plate ID."
+    ),
+)
+@click.option(
+    "--screen",
+    "id_type",
+    flag_value="screen",
+    help=(
+        "ID... are Screen IDs: run every plate of each screen, each as its "
+        "own run. Plates without metadata (no Excel file, no channel "
+        "annotation) are skipped with a warning."
+    ),
+)
+@click.option(
+    "--dataset",
+    "id_type",
+    flag_value="dataset",
+    help=(
+        "ID... are Dataset IDs: each image is a unit with its own "
+        "conditions (Excel Sheet2 keyed by Image_ID, or a single row for all "
+        "images); channels and results go on the dataset. Not with --stitch "
+        "or --track."
+    ),
+)
+@click.option(
+    "--project",
+    "id_type",
+    flag_value="project",
+    help=(
+        "ID... are Project IDs: run every dataset of each project, each as "
+        "its own run. Datasets without metadata are skipped with a warning."
+    ),
+)
+@click.option(
+    "--image",
+    "images",
+    multiple=True,
+    metavar="IMAGE_ID",
+    help=(
+        "Run only these images of the dataset (e.g. --dataset 5 --image 101 "
+        "102): the --well of a dataset. Uses the dataset's existing metadata "
+        "and writes none; the images' rows replace their old rows in the "
+        "dataset's results. Takes --dataset and exactly one dataset ID."
     ),
 )
 @click.option(
@@ -319,6 +363,8 @@ def cli(
     config: str | None,
     inference: tuple[str, ...],
     wells: tuple[str, ...],
+    id_type: str | None,
+    images: tuple[str, ...],
     gallery: int,
     batch: int,
     segmentation: bool,
@@ -341,9 +387,10 @@ def cli(
 ) -> None:
     """Run the OMERO-Screen analysis pipeline on one or more plates.
 
-    ID... are OMERO plate IDs. Each plate is segmented, measured and, where
-    an EdU channel is present, assigned cell-cycle phases; results are
-    attached back to the plate in OMERO.
+    ID... are OMERO plate IDs; with --screen, --dataset or --project they are
+    Screen, Dataset or Project IDs. Each plate (or dataset) is segmented,
+    measured and, where an EdU channel is present, assigned cell-cycle
+    phases; results are attached back to the plate (dataset) in OMERO.
 
     \b
     Setting up and checking an install:
@@ -356,8 +403,8 @@ def cli(
     """  # noqa: D301 - \b is Click's no-rewrap marker
     if track_correct and not track:
         raise click.UsageError("--track-correct requires --track.")
-    if wells and len(ids) != 1:
-        raise click.UsageError("--well takes exactly one plate ID.")
+    id_type = id_type or "plate"
+    _check_id_type(id_type, ids, wells, images, stitch, track)
     _apply_environment(
         env=env,
         config=config,
@@ -389,7 +436,37 @@ def cli(
         delete=delete,
         benchmark=benchmark,
         wells=list(wells) or None,
+        id_type=id_type,
+        images=list(images) or None,
     )
+
+
+def _check_id_type(
+    id_type: str,
+    ids: Sequence[int],
+    wells: Sequence[str],
+    images: Sequence[str],
+    stitch: bool,
+    track: str | None,
+) -> None:
+    """Reject option combinations that do not fit the kind of IDs given.
+
+    Raises:
+        click.UsageError: For ``--well`` without exactly one plate,
+            ``--image`` without exactly one dataset, or ``--stitch`` /
+            ``--track`` on datasets.
+    """
+    if wells and (id_type != "plate" or len(ids) != 1):
+        raise click.UsageError("--well takes exactly one plate ID.")
+    if images and (id_type != "dataset" or len(ids) != 1):
+        raise click.UsageError(
+            "--image takes --dataset and exactly one dataset ID."
+        )
+    if id_type in ("dataset", "project") and (stitch or track):
+        raise click.UsageError(
+            f"--{id_type} cannot be combined with --stitch or --track: "
+            "stitching and tracking need the wells of a plate."
+        )
 
 
 def _apply_environment(
@@ -470,30 +547,45 @@ def _run(
     delete: bool,
     benchmark: bool,
     wells: list[str] | None = None,
+    id_type: str = "plate",
+    images: list[str] | None = None,
 ) -> None:
-    """Connect to OMERO and run the pipeline over every requested plate."""
+    """Connect to OMERO and run the pipeline over every requested run.
+
+    Plates and datasets are runs themselves; screens and projects expand to
+    their plates and datasets (see :func:`omero_screen.loops.expand_runs`).
+    """
     from omero.gateway import BlitzGateway
     from omero_utils.omero_connect import omero_connect
 
     from omero_screen.benchmarking import get_benchmark, init_benchmark
-    from omero_screen.loops import plate_loop
+    from omero_screen.loops import dataset_loop, expand_runs, plate_loop
 
     @omero_connect
     def run_plate_loop(
         plate_ids: list[int], conn: BlitzGateway | None = None
     ) -> None:
         assert conn is not None
-        for plate_id in plate_ids:
-            init_benchmark(enabled=benchmark, plate_id=plate_id)
+        for run_type, run_id in expand_runs(conn, id_type, plate_ids):
+            init_benchmark(enabled=benchmark, plate_id=run_id)
             timer = get_benchmark()
-            plate_loop(
-                conn,
-                plate_id,
-                segmentation_mode=segmentation,
-                stitch_mode=stitch,
-                delete_existing=delete,
-                wells=wells,
-            )
+            if run_type == "Dataset":
+                dataset_loop(
+                    conn,
+                    run_id,
+                    segmentation_mode=segmentation,
+                    delete_existing=delete,
+                    images=images,
+                )
+            else:
+                plate_loop(
+                    conn,
+                    run_id,
+                    segmentation_mode=segmentation,
+                    stitch_mode=stitch,
+                    delete_existing=delete,
+                    wells=wells,
+                )
             report_path = timer.save_report()
             if benchmark:
                 click.echo(f"Benchmark report saved to {report_path}")

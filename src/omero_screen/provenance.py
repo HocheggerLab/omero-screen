@@ -142,14 +142,17 @@ def _release(version_string: str) -> tuple[int, ...]:
     return tuple(int(part) for part in match[0].split(".")) if match else ()
 
 
-def warn_if_results_from_other_version(store: Store, plate_id: int) -> None:
+def warn_if_results_from_other_version(
+    store: Store, plate_id: int, run: str = "plate"
+) -> None:
     """Warn before merging new rows into results of another pipeline version.
 
-    A ``--well`` run merges its rows into the plate's existing tables. If those
-    tables were written by a different omero-screen version (read from the
-    plate's provenance annotation), the merged table mixes versions: log a
-    WARNING naming both. A plate with results but no provenance gets the same
-    warning with the version unknown.
+    A ``--well`` (``--image``) run merges its rows into the plate's (dataset's)
+    existing tables. If those tables were written by a different omero-screen
+    version (read from the run's provenance annotation), the merged table
+    mixes versions: log a WARNING naming both. A run with results but no
+    provenance gets the same warning with the version unknown. ``run`` names
+    the run in the messages.
     """
     previous = store.read_provenance(None).get("version omero-screen")
     current = _version("omero-screen")
@@ -157,7 +160,7 @@ def warn_if_results_from_other_version(store: Store, plate_id: int) -> None:
         return
     if previous is None:
         logger.warning(
-            f"The existing results of plate {plate_id} have no provenance "
+            f"The existing results of {run} {plate_id} have no provenance "
             f"record, so their pipeline version is unknown; merging rows "
             f"from omero-screen {current} into them."
         )
@@ -168,8 +171,8 @@ def warn_if_results_from_other_version(store: Store, plate_id: int) -> None:
     else:
         relation = "a different"
     logger.warning(
-        f"The existing results of plate {plate_id} come from {relation} "
+        f"The existing results of {run} {plate_id} come from {relation} "
         f"pipeline version (omero-screen {previous}); merging rows from "
-        f"omero-screen {current} into them. Re-run the full plate for "
+        f"omero-screen {current} into them. Re-run the full {run} for "
         f"results from one version."
     )

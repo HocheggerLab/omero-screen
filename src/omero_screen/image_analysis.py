@@ -32,7 +32,13 @@ from pandas.api.types import is_integer_dtype
 from skimage import measure
 
 from omero_screen import default_config
-from omero_screen.backends.base import FieldInfo, Source, Store
+from omero_screen.backends.base import (
+    PLATE,
+    FieldInfo,
+    RunKind,
+    Source,
+    Store,
+)
 from omero_screen.benchmarking import get_benchmark
 from omero_screen.general_functions import filter_segmentation, scale_img
 from omero_screen.image_classifier import ImageClassifier
@@ -617,10 +623,14 @@ class ImageProperties:
     Attributes:
         image_df (pd.DataFrame): DataFrame containing feature measurements for all regions and channels.
         quality_df (pd.DataFrame): DataFrame containing quality control metrics for each channel.
-        plate_name (str): Name of the plate.
-        _cond_dict (dict): Experimental conditions for the current well.
-        _well_pos (str): Position of the well (e.g. ``A1``).
-        _well_id (int): Id of the well.
+        plate_name (str): Name of the run (``experiment`` column).
+        _cond_dict (dict): Experimental conditions for the current unit.
+        _well_pos (str): Key of the unit (well position, e.g. ``A1``, or
+            image id).
+        _well_id (int): Id of the unit.
+        _unit_label (str): The unit's label in the tables (the well
+            position, or the image name).
+        _kind (RunKind): Names of the tables' identity columns.
         _image (Image): Image object containing segmentation masks and corrected images.
         _meta_data (MetadataParser): Metadata parser with channel and plate information.
         _overlay (pd.DataFrame): DataFrame linking nuclear IDs with cell IDs
@@ -639,6 +649,8 @@ class ImageProperties:
         featurelist: FeatureConfig = default_config.FEATURELIST,
         image_classifier: None | list[ImageClassifier] = None,
         keep_unmatched_nuclei: bool = False,
+        unit_label: str | None = None,
+        kind: RunKind = PLATE,
     ):
         """Initializes the ImageProperties object for feature extraction and data aggregation.
 
@@ -656,9 +668,16 @@ class ImageProperties:
                 overlapping cell (or an empty cytoplasm); its cell/cyto
                 columns are left NaN and ``Cyto_ID`` is 0. Used for tracked
                 timelapses, where dropping a row breaks the track.
+            unit_label: The unit's label in the tables; defaults to
+                ``well_pos``. A dataset's image is keyed by its id but
+                labelled by its name.
+            kind: Names of the tables' identity columns (plate: ``plate_id``,
+                ``well``, ``well_id``, ``position``).
         """
         self._well_pos = well_pos
         self._well_id = well_id
+        self._unit_label = well_pos if unit_label is None else unit_label
+        self._kind = kind
         self._image = image_obj
         self._meta_data = meta_data
         self._keep_unmatched_nuclei = keep_unmatched_nuclei
@@ -791,14 +810,17 @@ class ImageProperties:
         edited_props_data = props_data.loc[
             :, ~props_data.columns.duplicated()
         ].copy()
-        cond_list = [
+        kind = self._kind
+        cond_list: list[Any] = [
             self.plate_name,
             self._meta_data.plate_id,
-            self._well_pos,
-            self._well_id,
+            self._unit_label,
         ]
+        col_list = ["experiment", kind.run_id_column, kind.unit_column]
+        if kind.unit_id_column is not None:
+            cond_list.append(self._well_id)
+            col_list.append(kind.unit_id_column)
         cond_list.extend(iter(self._cond_dict.values()))
-        col_list = ["experiment", "plate_id", "well", "well_id"]
         col_list.extend(iter(self._cond_dict.keys()))
         col_list_edited = [entry.lower() for entry in col_list]
         edited_props_data[col_list_edited] = cond_list
@@ -1108,8 +1130,8 @@ class ImageProperties:
         return pd.DataFrame(
             {
                 "experiment": [self.plate_name],
-                "plate_id": [self._meta_data.plate_id],
-                "position": [self._image.well_pos],
+                self._kind.run_id_column: [self._meta_data.plate_id],
+                self._kind.quality_unit_column: [self._unit_label],
                 "image_id": [self._image.image_id],
                 "channel": [channel],
                 "intensity_median": [np.median(corr_img)],
