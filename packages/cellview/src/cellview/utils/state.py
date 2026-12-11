@@ -274,6 +274,37 @@ def clean_agg_data(
     return df
 
 
+DATASET_RUN_COLUMNS = ("dataset_id", "image_name", "group")
+
+
+def dataset_df_to_plate_shape(df: pd.DataFrame) -> pd.DataFrame:
+    """A Dataset run's results in the shape the importers expect of a plate.
+
+    OMERO-Screen writes a Dataset's ``final_data.csv`` with ``dataset_id``,
+    ``image_name`` and ``group`` (the well-like group of images: a coverslip,
+    a chamber of a slide) where a plate has ``plate_id``, ``well`` and
+    ``well_id``. The group becomes the well, so a CellView condition is a
+    group of images, as a well is a group of fields; each row keeps its
+    ``image_id``. Results written before groups existed fall back to one
+    condition per image.
+
+    Raises:
+        DataError: If ``df`` has no ``dataset_id`` column.
+    """
+    if "dataset_id" not in df.columns:
+        raise DataError(
+            "Not a Dataset run: no dataset_id column",
+            context={"columns": list(df.columns)},
+        )
+    out = df.copy()
+    key = out["group"] if "group" in out.columns else out["image_id"]
+    out["well"] = key.astype(str)
+    out["well_id"] = out["well"]
+    return out.drop(
+        columns=[c for c in DATASET_RUN_COLUMNS if c in out.columns]
+    )
+
+
 @dataclass
 class CellViewStateCore:
     """Core state manager for CellView application (dependency-injectable).
@@ -287,6 +318,7 @@ class CellViewStateCore:
         csv_path: The path to the CSV file for import.
         df: The dataframe loaded from the imported CSV file.
         plate_id: The omero plate ID associated with the imported CSV file.
+        dataset_id: The omero Dataset ID, for a Dataset run (plate_id None).
         project_name: The project name.
         experiment_name: The experiment name.
         project_id: The project ID.
@@ -309,6 +341,8 @@ class CellViewStateCore:
     csv_path: Optional[Path] = None
     df: Optional[pd.DataFrame] = None
     plate_id: Optional[int] = None
+    # Set instead of ``plate_id`` when the repeat is an OMERO Dataset run.
+    dataset_id: Optional[int] = None
     project_name: Optional[Any] = None
     experiment_name: Optional[Any] = None
     project_id: Optional[int] = None
@@ -340,6 +374,24 @@ class CellViewStateCore:
         """Initialize logger and console after dataclass initialization."""
         if self.logger is None:
             self.logger = logger
+
+    @property
+    def run_column(self) -> str:
+        """The ``repeats`` column identifying this run: plate_id or dataset_id."""
+        return "dataset_id" if self.dataset_id is not None else "plate_id"
+
+    @property
+    def run_id(self) -> Optional[int]:
+        """The OMERO id of the run (a plate, or a Dataset)."""
+        return (
+            self.dataset_id if self.dataset_id is not None else self.plate_id
+        )
+
+    @property
+    def run_label(self) -> str:
+        """``plate 12`` or ``dataset 7``, for messages."""
+        noun = "dataset" if self.dataset_id is not None else "plate"
+        return f"{noun} {self.run_id}"
 
     @classmethod
     def create_from_args(
@@ -377,7 +429,14 @@ class CellViewStateCore:
             instance.csv_path = args.csv
             instance.df = pd.read_csv(args.csv)
             instance.date = instance.extract_date_from_filename(args.csv.name)
-            instance.plate_id = instance.get_plate_id()
+            if (
+                "dataset_id" in instance.df.columns
+                and "plate_id" not in instance.df.columns
+            ):
+                instance.dataset_id = int(instance.df["dataset_id"].iloc[0])
+                instance.df = dataset_df_to_plate_shape(instance.df)
+            else:
+                instance.plate_id = instance.get_plate_id()
             # Resolve the nucleus channel from the CLI flag or interactive prompt.
             from cellview.utils.nucleus_channel import (
                 detect_nucleus_candidates,
@@ -393,6 +452,28 @@ class CellViewStateCore:
             # import as stitched.
             if "stitch_mode" in instance.df.columns:
                 instance.stitch_mode = bool(instance.df["stitch_mode"].any())
+        elif args and getattr(args, "dataset_id", None):
+            instance.dataset_id = int(args.dataset_id)
+            instance._omero_import_mode = True
+            (
+                instance.df,
+                instance.project_name,
+                instance.experiment_name,
+                instance.date,
+                instance.lab_member,
+                instance.nucleus_channel,
+            ) = instance.parse_omero_dataset(instance.dataset_id)
+            if nucleus_flag is not None:
+                instance.nucleus_channel = nucleus_flag
+            if instance.project_id or instance.experiment_id:
+                target = (
+                    f"experiment {instance.experiment_id}"
+                    if instance.experiment_id
+                    else f"project {instance.project_id}"
+                )
+                instance.ui.info(
+                    f"OMERO import detected - importing into {target}"
+                )
         elif args and args.plate_id:
             # Handle list input (from nargs='+')
             if isinstance(args.plate_id, list):
@@ -548,6 +629,48 @@ class CellViewStateCore:
         return df, project, experiment, date, owner_fullname, nucleus_channel
 
     @omero_connect
+    def parse_omero_dataset(
+        self,
+        dataset_id: int,
+        conn: Optional[BlitzGateway] = None,
+    ) -> tuple[pd.DataFrame, Any, Any, Any, Any, str]:
+        """Parse an OMERO-Screen Dataset run: its results and metadata.
+
+        The results (``final_data_cc.csv``, else ``final_data.csv``) are on
+        the Dataset and are reshaped to the plate layout
+        (:func:`dataset_df_to_plate_shape`). A Dataset carries no CellView
+        project or experiment, so both are chosen interactively (or with
+        ``--project`` / ``--experiment``); the OMERO Project is not a
+        CellView project.
+
+        Returns:
+            ``(df, None, None, date, owner full name, nucleus_channel)``.
+
+        Raises:
+            DataError: If the Dataset is missing, has no results, or no
+                channel resolves to the nucleus role.
+        """
+        from cellview.utils.nucleus_channel import (
+            resolve_nucleus_channel_from_plate,
+        )
+
+        if conn is None:
+            raise StateError(
+                "No database connection available",
+                context={"current_state": self.get_state_dict()},
+            )
+        dataset = conn.getObject("Dataset", dataset_id)
+        if not dataset:
+            raise DataError(
+                "Dataset not found", context={"dataset_id": dataset_id}
+            )
+        df = dataset_df_to_plate_shape(self._get_plate_df(dataset))
+        date = dataset.getDate().strftime("%Y-%m-%d")
+        owner_fullname = dataset.getOwner().getFullName()
+        nucleus_channel = resolve_nucleus_channel_from_plate(dataset)
+        return df, None, None, date, owner_fullname, nucleus_channel
+
+    @omero_connect
     def get_plates_from_screen(
         self,
         screen_id: int,
@@ -640,8 +763,8 @@ class CellViewStateCore:
         csv_annotations = get_file_attachments(plate, "csv")
         if not csv_annotations:
             raise DataError(
-                "No CSV annotations found for plate",
-                context={"plate_id": self.plate_id},
+                f"No CSV annotations found for {self.run_label}",
+                context={self.run_column: self.run_id},
             )
 
         # Preference order is explicit rather than emergent: a cyclic-IF
@@ -662,7 +785,7 @@ class CellViewStateCore:
                 if df is not None:
                     df = self._clean_agg_data(df)
                     self.ui.info(
-                        f"Found aggregated data csv file attached to plate {self.plate_id}"
+                        f"Found aggregated data csv file attached to {self.run_label}"
                     )
                     return df
 
@@ -676,7 +799,7 @@ class CellViewStateCore:
                     df = parse_csv_data(ann)
                 if df is not None:
                     self.ui.info(
-                        f"Found IF data csv file with cellcycle annotations attached to plate {self.plate_id}"
+                        f"Found IF data csv file with cellcycle annotations attached to {self.run_label}"
                     )
                     return df
 
@@ -690,14 +813,14 @@ class CellViewStateCore:
                     df = parse_csv_data(ann)
                 if df is not None:
                     self.ui.info(
-                        f"Found IF data csv file without cellcycle annotations attached to plate {self.plate_id}"
+                        f"Found IF data csv file without cellcycle annotations attached to {self.run_label}"
                     )
                     return df
 
         # If neither file is found, raise error
         raise DataError(
-            "Plate does not have IF data attached",
-            context={"plate_id": self.plate_id},
+            f"The {self.run_label} does not have IF data attached",
+            context={self.run_column: self.run_id},
         )
 
     def _clean_agg_data(self, df: pd.DataFrame) -> pd.DataFrame:
@@ -796,7 +919,7 @@ class CellViewStateCore:
 
         # Display plate information
         self.console.print(
-            f"\n[bold cyan]OMERO Import - Plate {self.plate_id}[/bold cyan]"
+            f"\n[bold cyan]OMERO Import - {self.run_label.capitalize()}[/bold cyan]"
         )
 
         if self.project_name and self.experiment_name:
@@ -845,9 +968,11 @@ class CellViewStateCore:
                 pass
 
         else:
-            # Standalone plate or no usable metadata
+            # Standalone plate, or a Dataset, or no usable metadata
             self.console.print(
-                "[yellow]⚠ Standalone plate (not part of a screen)[/yellow]"
+                "[yellow]⚠ Dataset (no CellView project/experiment in OMERO)[/yellow]"
+                if self.dataset_id is not None
+                else "[yellow]⚠ Standalone plate (not part of a screen)[/yellow]"
             )
             self.console.print("  No project/experiment metadata available")
             self.console.print("  Interactive selection required")
@@ -1374,6 +1499,7 @@ class CellViewStateCore:
             "csv_path": str(self.csv_path) if self.csv_path else None,
             "df_loaded": self.df is not None,
             "plate_id": self.plate_id,
+            "dataset_id": self.dataset_id,
             "project_id": self.project_id,
             "experiment_id": self.experiment_id,
             "repeat_id": self.repeat_id,
@@ -1874,6 +2000,7 @@ class CellViewState(CellViewStateCore):
         self.csv_path = None
         self.df = None
         self.plate_id = None
+        self.dataset_id = None
         self.project_name = None
         self.experiment_name = None
         self.project_id = None

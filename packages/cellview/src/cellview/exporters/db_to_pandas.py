@@ -17,14 +17,21 @@ class PlateParser:
         ui: The CellView UI.
     """
 
-    def __init__(self, conn: duckdb.DuckDBPyConnection):
+    def __init__(
+        self, conn: duckdb.DuckDBPyConnection, run_column: str = "plate_id"
+    ):
         """Initialize the PlateParser with an active database connection.
 
         Args:
             conn: An active DuckDB connection
+            run_column: ``plate_id``, or ``dataset_id`` to export a Dataset
+                run (its ids overlap with plate ids)
 
         """
+        if run_column not in ("plate_id", "dataset_id"):
+            raise ValueError(f"Not a run column: {run_column}")
         self.conn = conn
+        self.run_column = run_column
         self.ui = CellViewUI()
 
     def _get_condition_variables(
@@ -41,7 +48,7 @@ class PlateParser:
                 - A list of unique variable names.
 
         """
-        query = """
+        query = f"""
         SELECT
             c.well,
             c.well_id,
@@ -55,8 +62,8 @@ class PlateParser:
         FROM repeats r
         JOIN conditions c ON r.repeat_id = c.repeat_id
         LEFT JOIN condition_variables cv ON c.condition_id = cv.condition_id
-        WHERE r.plate_id = ?
-        """
+        WHERE r.{self.run_column} = ?
+        """  # noqa: S608 - run_column is checked in __init__
         df = self.conn.execute(query, [plate_id]).df()
 
         variable_names = []
@@ -117,7 +124,7 @@ class PlateParser:
 
         # Always include columns from other tables
         always_include = [
-            "r.plate_id",
+            f"r.{self.run_column}",
             "r.repeat_id",
             "c.well",
             "c.well_id",
@@ -150,9 +157,9 @@ class PlateParser:
         JOIN conditions c ON r.repeat_id = c.repeat_id
         JOIN measurements m ON c.condition_id = m.condition_id
         JOIN experiments e ON r.experiment_id = e.experiment_id
-        WHERE r.plate_id = ?
+        WHERE r.{self.run_column} = ?
         ORDER BY c.well, r.repeat_id, m.measurement_id
-        """
+        """  # noqa: S608 - run_column is checked in __init__
         df = self.conn.execute(query, [plate_id]).df()
 
         # Keep channel name columns for reference - they show what channels were used
@@ -174,7 +181,8 @@ class PlateParser:
         # Get measurements
         measurements_df = self._get_measurements(plate_id)
         if measurements_df.empty:
-            self.ui.error(f"No measurements found for plate {plate_id}")
+            noun = "dataset" if self.run_column == "dataset_id" else "plate"
+            self.ui.error(f"No measurements found for {noun} {plate_id}")
             return pd.DataFrame(), variable_names
         # Guard against measurement readouts (e.g. ``*_background``) that may
         # have leaked into condition_variables on import in older DBs. The
@@ -202,7 +210,9 @@ class PlateParser:
 
 
 def export_pandas_df(
-    plate_id: int, conn: duckdb.DuckDBPyConnection
+    plate_id: int,
+    conn: duckdb.DuckDBPyConnection,
+    run_column: str = "plate_id",
 ) -> tuple[pd.DataFrame, list[str]]:
     """Export a plate as a DataFrame.
 
@@ -211,9 +221,14 @@ def export_pandas_df(
     ``H2B_RFP``) as recorded on ``repeats.nucleus_channel`` for this plate.
     Legacy plates (``nucleus_channel == 'DAPI'``) emerge unchanged.
 
+    A Dataset run (``run_column="dataset_id"``) comes back in the shape
+    OMERO-Screen wrote it: ``dataset_id``, ``group`` (the well-like group of
+    images) and ``image_id`` instead of ``plate_id``, ``well`` and ``well_id``.
+
     Args:
-        plate_id: The ID of the plate to export.
+        plate_id: The ID of the plate (or Dataset) to export.
         conn: The active DuckDB connection.
+        run_column: ``plate_id``, or ``dataset_id`` for a Dataset run.
 
     Returns:
         A tuple containing:
@@ -223,8 +238,12 @@ def export_pandas_df(
     """
     from cellview.utils.nucleus_channel import rehydrate_dapi_to_nucleus
 
-    parser = PlateParser(conn)
+    parser = PlateParser(conn, run_column)
     df, variable_names = parser.build_df(plate_id)
+    if run_column == "dataset_id":
+        df = df.rename(columns={"well": "group"}).drop(
+            columns=["well_id"], errors="ignore"
+        )
     df.rename(columns={"experiment_name": "experiment"}, inplace=True)
     df = df.dropna(axis=1, how="all")
 

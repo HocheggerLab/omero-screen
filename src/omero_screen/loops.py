@@ -1623,6 +1623,8 @@ def _stitched_well_loop(
                 # A tracked nucleus without a cell mask in some frame must
                 # keep its row, or the track gains a gap (or vanishes).
                 keep_unmatched_nuclei=tracked,
+                unit_label=unit.label,
+                kind=run.kind,
             )
         df_well = image_props.image_df
         df_well_quality = image_props.quality_df

@@ -85,7 +85,8 @@ def test_fetch_existing_repeats(repeats_manager, mock_db):
     # Verify SQL query
     expected_sql = """
         SELECT repeat_id, experiment_id, plate_id, date, lab_member,
-               channel_0, channel_1, channel_2, channel_3, nucleus_channel
+               channel_0, channel_1, channel_2, channel_3, nucleus_channel,
+               dataset_id
         FROM repeats
         WHERE experiment_id = ?
         ORDER BY repeat_id
@@ -192,8 +193,8 @@ def test_create_new_repeat_success(repeats_manager, mock_db):
     expected_insert_sql = """
         INSERT INTO repeats (experiment_id, plate_id, date, lab_member,
                              channel_0, channel_1, channel_2, channel_3,
-                             nucleus_channel, stitch_mode)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             nucleus_channel, stitch_mode, dataset_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """
     calls = mock_db.execute.call_args_list
     assert_sql_equal(
@@ -211,6 +212,7 @@ def test_create_new_repeat_success(repeats_manager, mock_db):
         "EdU",
         "DAPI",
         False,
+        None,
     )
     assert calls[1] == call("SELECT currval('repeat_id_seq')")
 

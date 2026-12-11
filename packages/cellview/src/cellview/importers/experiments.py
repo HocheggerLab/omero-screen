@@ -93,7 +93,7 @@ class ExperimentManager:
             [name],
         ).fetchone():
             self.ui.info(
-                f"Attaching data from plate {self.state.plate_id} to experiment '{name}' with ID {result[0]}"
+                f"Attaching data from {self.state.run_label} to experiment '{name}' with ID {result[0]}"
             )
             return cast(int, result[0])
         self._create_new_experiment(name)

@@ -192,7 +192,7 @@ def plate(obj: Context, plate_id: int) -> None:
 @cli.group("import", invoke_without_command=True, no_args_is_help=False)
 @click.pass_context
 def import_group(ctx: click.Context) -> None:
-    """Import data from a CSV file, an OMERO plate, or a screen."""
+    """Import data from a CSV file, an OMERO plate, a screen or a dataset."""
     if ctx.invoked_subcommand is None:
         click.echo(ctx.get_help())
         ctx.exit(0)
@@ -251,6 +251,37 @@ def import_plate(
         obj,
         ids=list(ids),
         interactive=interactive,
+        nucleus_channel=nucleus_channel,
+        project=project,
+        experiment=experiment,
+    )
+
+
+@import_group.command("dataset")
+@click.argument("ids", type=int, nargs=-1, required=True, metavar="IDS...")
+@_nucleus_option
+@_add_target_options
+@click.pass_obj
+def import_dataset(
+    obj: Context,
+    ids: tuple[int, ...],
+    nucleus_channel: str | None,
+    project: int | None,
+    experiment: int | None,
+) -> None:
+    """Import one or more OMERO-Screen Dataset runs by OMERO Dataset ID.
+
+    A Dataset is one experiment's acquisition (e.g. all coverslips): it
+    becomes one repeat, and its groups of images (the Group / Acquisition
+    rows of its metadata sheet) become the conditions, as wells do for a
+    plate. Choose the CellView project and experiment interactively or with
+    --project / --experiment; an OMERO Project is not a CellView project.
+    """
+    from cellview.main import handle_import_dataset
+
+    handle_import_dataset(
+        obj,
+        ids=list(ids),
         nucleus_channel=nucleus_channel,
         project=project,
         experiment=experiment,
@@ -329,15 +360,21 @@ def edit_experiment_command(obj: Context, experiment_id: int) -> None:
 
 @cli.command()
 @click.argument("plate_id", metavar="ID", type=int)
+@click.option(
+    "--dataset",
+    is_flag=True,
+    help="ID is an OMERO Dataset (a Dataset run), not a plate.",
+)
 @click.pass_obj
-def export(obj: Context, plate_id: int) -> None:
-    """Export the measurements for plate ID."""
+def export(obj: Context, plate_id: int, dataset: bool) -> None:
+    """Export the measurements for plate ID (or Dataset ID with --dataset)."""
     from cellview.exporters.db_to_pandas import export_pandas_df
 
-    df, variable_names = export_pandas_df(plate_id, obj.conn)
+    column = "dataset_id" if dataset else "plate_id"
+    df, variable_names = export_pandas_df(plate_id, obj.conn, column)
     click.echo(
-        f"Exported plate {plate_id}: {len(df)} rows, "
-        f"variables: {variable_names}"
+        f"Exported {'dataset' if dataset else 'plate'} {plate_id}: "
+        f"{len(df)} rows, variables: {variable_names}"
     )
 
 
@@ -891,6 +928,20 @@ def delete_plate(obj: Context, ids: tuple[int, ...]) -> None:
     # One pass at the end: cleanup is global (it walks the whole
     # project->measurement chain) and prints a results table, so per-plate
     # calls would repeat work and noise.
+    clean_up_db(obj.db, obj.conn)
+
+
+@delete_group.command("dataset")
+@click.argument("ids", type=int, nargs=-1, required=True, metavar="ID...")
+@click.pass_obj
+def delete_dataset(obj: Context, ids: tuple[int, ...]) -> None:
+    """Delete one or more Dataset runs (by OMERO Dataset ID) and their data."""
+    from cellview.db.clean_up import clean_up_db, del_measurements_by_plate_id
+
+    for dataset_id in ids:
+        del_measurements_by_plate_id(
+            obj.db, obj.conn, dataset_id, column="dataset_id"
+        )
     clean_up_db(obj.db, obj.conn)
 
 
