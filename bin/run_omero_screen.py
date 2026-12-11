@@ -153,8 +153,8 @@ class ArgparseCompatCommand(click.Command):
     help=(
         "ID... are Dataset IDs: each image is a unit with its own "
         "conditions (Excel Sheet2 keyed by Image_ID, or a single row for all "
-        "images); channels and results go on the dataset. Not with --stitch "
-        "or --track."
+        "images); channels and results go on the dataset. --track tracks "
+        "each image (no --stitch needed); --stitch is not available."
     ),
 )
 @click.option(
@@ -453,8 +453,8 @@ def _check_id_type(
 
     Raises:
         click.UsageError: For ``--well`` without exactly one plate,
-            ``--image`` without exactly one dataset, or ``--stitch`` /
-            ``--track`` on datasets.
+            ``--image`` without exactly one dataset, or ``--stitch`` on
+            datasets.
     """
     if wells and (id_type != "plate" or len(ids) != 1):
         raise click.UsageError("--well takes exactly one plate ID.")
@@ -462,10 +462,10 @@ def _check_id_type(
         raise click.UsageError(
             "--image takes --dataset and exactly one dataset ID."
         )
-    if id_type in ("dataset", "project") and (stitch or track):
+    if id_type in ("dataset", "project") and stitch:
         raise click.UsageError(
-            f"--{id_type} cannot be combined with --stitch or --track: "
-            "stitching and tracking need the wells of a plate."
+            f"--{id_type} cannot be combined with --stitch: stitching needs "
+            "the wells of a plate. --track works without it on datasets."
         )
 
 

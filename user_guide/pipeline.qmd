@@ -76,8 +76,15 @@ listed `Image_ID` that is not in the dataset is an error. Every image must have
 the same channels and pixel size. The results go on the dataset, with columns
 `dataset_id` and `image_name` where a plate has `plate_id`, `well` and
 `well_id`. `--image` re-runs some images and merges their rows into the
-dataset's results, the way `--well` does for a plate. `--stitch` and `--track`
-need the wells of a plate, so they cannot be used on datasets.
+dataset's results, the way `--well` does for a plate. `--inference` works as
+for plates; its galleries go on the dataset.
+
+`--track` tracks each timelapse image of a dataset on its own; it needs no
+`--stitch`, because an image is a single field. The results get the same
+`track_id` and `parent_track_id` columns as a stitched plate. `--stitch` needs
+the wells of a plate and cannot be used on datasets. To try tracking without
+your own data, `scripts/make_tracking_example.py` writes a small synthetic
+timelapse with ground-truth tracks.
 
 A dataset's masks and flatfield image go to an analysis dataset
 `<dataset name>_masks` in a project parallel to your own,

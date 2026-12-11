@@ -355,12 +355,16 @@ class TestIdTypes:
         assert got["run"]["id_type"] == "dataset"
 
     @pytest.mark.parametrize("flag", ["--dataset", "--project"])
-    @pytest.mark.parametrize("option", [["--stitch"], ["--track"]])
-    def test_datasets_refuse_stitch_and_track(
-        self, parsed, flag, option
-    ) -> None:
-        got = parsed([flag, "5", *option], expect_exit=2)
-        assert "cannot be combined with --stitch or --track" in got["output"]
+    def test_datasets_refuse_stitch(self, parsed, flag) -> None:
+        got = parsed([flag, "5", "--stitch"], expect_exit=2)
+        assert "cannot be combined with --stitch" in got["output"]
+
+    @pytest.mark.parametrize("flag", ["--dataset", "--project"])
+    def test_datasets_allow_track_without_stitch(self, parsed, flag) -> None:
+        """Each image of a dataset is tracked on its own, unstitched."""
+        got = parsed([flag, "5", "--track"])
+        assert got["env"]["track"] is not None
+        assert got["run"]["stitch"] is False
 
     def test_screen_allows_stitch(self, parsed) -> None:
         got = parsed(["--screen", "5", "--stitch"])

@@ -413,3 +413,15 @@ def test_few_images_warn_about_the_flatfield(warnings) -> None:
     assert any(
         "Only 3 images to estimate the flatfield" in m for m in warnings
     )
+
+
+def test_single_field_unit_is_its_own_canvas() -> None:
+    """A Dataset image (one field, no stage position) needs no calibration."""
+    from omero_screen.backends.base import UnitInfo
+    from omero_screen.loops import _field_offsets
+
+    from .memory_backend import make_field
+
+    unit = UnitInfo("9531", 9531, (make_field(9531, position=None),))
+    offsets = _field_offsets(unit, MagicMock(pixel_size=0.6))
+    assert offsets.tolist() == [[0, 0]]

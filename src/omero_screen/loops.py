@@ -318,7 +318,10 @@ def run_loop(
         metadata,
         flatfield_dict,
         segmentation_mode,
-        stitch_mode=stitch_mode,
+        # Tracking runs on the canvas route. A plate's canvas is its stitched
+        # well (--stitch); a Dataset image is a canvas of one field.
+        stitch_mode=stitch_mode
+        or (kind != PLATE and bool(os.getenv("OMERO_SCREEN_TRACKING_MODEL"))),
         wells=selected_wells,
         image_classifier=make_classifiers(),
     )
@@ -697,6 +700,28 @@ def _remove_intermediate_well_results(
         store.delete_files(unit, ends_with="quality.csv")
 
 
+def _field_offsets(
+    unit: UnitInfo, metadata: MetadataParser
+) -> npt.NDArray[np.int_]:
+    """Canvas offsets ``(N, (ox, oy))`` of a unit's fields; ``-1`` if missing.
+
+    Several fields are placed from their stage positions with the objective's
+    stitch calibration. A single field is its own canvas at ``(0, 0)``: it
+    needs neither a stage position nor a calibration, which is how a Dataset
+    image goes through the canvas route (tracking) unstitched.
+    """
+    if len(unit.fields) == 1:
+        return np.zeros((1, 2), dtype=np.int_)
+    first = unit.fields[0]
+    return positions_to_offsets(
+        # Stage positions (microscope reference frame); None where missing.
+        [f.position for f in unit.fields],
+        first.size_x,
+        first.size_y,
+        **resolve_stitch_params(metadata.pixel_size),
+    )
+
+
 def _load_well_fields(
     source: Source,
     unit: UnitInfo,
@@ -719,16 +744,7 @@ def _load_well_fields(
         image_ids: Image IDs per field, in the same order as N.
     """
     channels = metadata.channel_data
-    # Stage positions (microscope reference frame); None where missing.
-    positions = [f.position for f in unit.fields]
-    first = unit.fields[0]
-    size_y, size_x = first.size_y, first.size_x
-    offsets = positions_to_offsets(
-        positions,
-        size_x,
-        size_y,
-        **resolve_stitch_params(metadata.pixel_size),
-    )
+    offsets = _field_offsets(unit, metadata)
 
     # Position validation result is logged in positions_to_offsets.
     # Validate stitching is possible.
@@ -1116,18 +1132,12 @@ def _load_and_stitch_streaming(
     """
     channels = metadata.channel_data
 
-    positions = [f.position for f in unit.fields]
     image_ids = [f.image_id for f in unit.fields]
     first = unit.fields[0]
     n_t = first.size_t
     size_x, size_y = first.size_x, first.size_y
 
-    offsets = positions_to_offsets(
-        positions,
-        size_x,
-        size_y,
-        **resolve_stitch_params(metadata.pixel_size),
-    )
+    offsets = _field_offsets(unit, metadata)
 
     # Position validation result is logged in positions_to_offsets.
     # Validate stitching is possible.
@@ -1624,8 +1634,9 @@ def _stitched_well_loop(
             add_track_columns(df_well, track_parent_map)
         # Mark every measurement row so the cellview importer can populate
         # repeats.stitch_mode on the way in. Constant column — wasteful by
-        # row but a single source-of-truth check at import time.
-        df_well["stitch_mode"] = True
+        # row but a single source-of-truth check at import time. A Dataset
+        # image on this route (tracking) is one field, not stitched.
+        df_well["stitch_mode"] = run.kind == PLATE
         logger.info(
             f"Stitched features for {well_pos}: {len(df_well):d} rows, {len(df_well.columns):d} columns"
         )
