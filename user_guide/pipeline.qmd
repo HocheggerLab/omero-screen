@@ -79,6 +79,12 @@ the same channels and pixel size. The results go on the dataset, with columns
 dataset's results, the way `--well` does for a plate. `--stitch` and `--track`
 need the wells of a plate, so they cannot be used on datasets.
 
+A dataset's masks and flatfield image go to an analysis dataset
+`<dataset name>_masks` in a project parallel to your own,
+`<project name>_omero-screen`, so your project keeps only your images. A dataset
+that is in no project, or in several, uses the project `omero-screen datasets`.
+Plates keep their analysis datasets in the `Screens` project.
+
 ## Configuration file
 
 Models, features and segmentation profiles come from a JSON configuration. The

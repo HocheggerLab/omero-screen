@@ -3,7 +3,7 @@
 A Dataset's images are its units: conditions on each Image (namespace
 ``omero-screen/metadata``, next to the annotations that point the image at
 its masks and MIP, which must survive), channels and results on the Dataset,
-masks in an analysis dataset ``dataset_<id>``. The connection is mocked.
+masks in an analysis dataset ``<name>_masks`` in a parallel project. The connection is mocked.
 """
 
 from __future__ import annotations
@@ -196,13 +196,71 @@ def test_analysis_dataset_is_created_for_the_dataset() -> None:
     plate_dataset.assert_called_once_with(backend.conn, 5, "Dataset")
 
 
-@pytest.mark.parametrize(
-    ("object_type", "name"), [("Plate", "5"), ("Dataset", "dataset_5")]
-)
-def test_analysis_dataset_names_do_not_collide(object_type, name) -> None:
-    """Plate 5 and Dataset 5 get different analysis datasets."""
+def _named(name: str, parents: list[str] | None = None) -> MagicMock:
+    """An OMERO object named ``name`` with parents named ``parents``."""
+    obj = MagicMock()
+    obj.getName.return_value = name
+    obj.listParents.return_value = [_named(p) for p in parents or []]
+    return obj
+
+
+def _plate_dataset(object_type: str, run: MagicMock) -> PlateDataset:
+    conn = MagicMock()
+    conn.getObject.return_value = run
     with patch.object(PlateDataset, "_create_dataset", return_value=1):
-        assert PlateDataset(MagicMock(), 5, object_type).dataset_name == name
+        return PlateDataset(conn, 5, object_type)
+
+
+def test_plate_analysis_dataset_is_named_by_id_in_screens() -> None:
+    """Plates keep their layout: analysis dataset <plate id> in Screens."""
+    pd_ = _plate_dataset("Plate", _named("my plate"))
+    assert (pd_.dataset_name, pd_.project_name) == ("5", "Screens")
+
+
+def test_dataset_analysis_dataset_mirrors_its_project() -> None:
+    """Dataset 'exp1' in project 'proj' -> 'exp1_masks' in 'proj_omero-screen'."""
+    pd_ = _plate_dataset("Dataset", _named("exp1", ["proj"]))
+    assert pd_.dataset_name == "exp1_masks"
+    assert pd_.project_name == "proj_omero-screen"
+
+
+@pytest.mark.parametrize("parents", [[], ["a", "b"]])
+def test_dataset_outside_one_project_uses_the_fallback_project(
+    parents: list[str],
+) -> None:
+    """A Dataset in no project or several uses omero-screen datasets."""
+    pd_ = _plate_dataset("Dataset", _named("exp1", parents))
+    assert pd_.project_name == "omero-screen datasets"
+
+
+@pytest.mark.parametrize(
+    ("source", "ours"), [("5", True), ("6", False), (None, False)]
+)
+def test_dataset_analysis_dataset_is_matched_by_its_source(
+    source: str | None, ours: bool
+) -> None:
+    """Two source Datasets with one name do not share an analysis dataset."""
+    pd_ = _plate_dataset("Dataset", _named("exp1", ["proj"]))
+    anns = {} if source is None else {"Source Dataset": source}
+    with patch(
+        "omero_screen.plate_dataset.parse_annotations", return_value=anns
+    ):
+        assert pd_._is_ours(MagicMock()) is ours
+
+
+def test_new_dataset_analysis_dataset_records_its_source() -> None:
+    """A new analysis dataset is annotated with its source Dataset id."""
+    conn = MagicMock()
+    conn.getObject.return_value = _named("exp1", ["proj"])
+    conn.getObjects.return_value = []
+    conn.getUpdateService.return_value.saveAndReturnObject.return_value.getId.return_value.val = 77
+    with (
+        patch.object(PlateDataset, "_create_dataset", return_value=1),
+        patch("omero_screen.plate_dataset.add_map_annotations") as add,
+    ):
+        pd_ = PlateDataset(conn, 5, "Dataset")
+        assert pd_._find_or_create_dataset(3) == 77
+    assert add.call_args.args[2] == {"Source Dataset": 5}
 
 
 def test_analysis_dataset_annotation_is_read_from_the_dataset() -> None:

@@ -17,8 +17,10 @@ wrote, so plates processed before this module existed keep working:
 
 :class:`OmeroDatasetBackend` runs a Dataset the same way: each Image is a unit
 (and its own single field), the channel map and results go on the Dataset,
-conditions and per-image files on the Image, and the analysis dataset is
-``dataset_<id>`` (linked by the same annotation, on the Dataset).
+conditions and per-image files on the Image. Its analysis dataset
+``<dataset name>_masks`` (with the flatfield image ``<dataset name>_flatfield``)
+lives in a parallel project ``<project name>_omero-screen``, linked by the same
+annotation on the Dataset.
 """
 
 from __future__ import annotations
@@ -122,6 +124,10 @@ class OmeroBackend:
     def _run_object(self) -> BlitzObjectWrapper:
         """The run's OMERO object, fetched fresh."""
         return self.conn.getObject(self.object_type, self.plate_id)
+
+    def _flatfield_name(self) -> str:
+        """Name of the run's flatfield image in its analysis Dataset."""
+        return flatfield_image_name(self.plate_id)
 
     @cached_property
     def dataset_id(self) -> int:
@@ -369,7 +375,7 @@ class OmeroBackend:
 
     def load_flatfield(self) -> dict[str, npt.NDArray[Any]] | None:
         """The flatfield image from the analysis Dataset, if there is one."""
-        name = flatfield_image_name(self.plate_id)
+        name = self._flatfield_name()
         ids = self._dataset_images().get(name)
         if not ids:
             return None
@@ -402,7 +408,7 @@ class OmeroBackend:
                 )
                 dataset.linkAnnotation(file_ann)
 
-        name = flatfield_image_name(self.plate_id)
+        name = self._flatfield_name()
         upload_images(self.conn, dataset, name, dict(masks))
         logger.info(f"Uploaded {name} to dataset {dataset.getName()}")
         self._dataset_changed()
@@ -555,7 +561,8 @@ class OmeroDatasetBackend(OmeroBackend):
     itself as its only field; images are in id order. The channel map, the
     metadata sheet and the results are on the Dataset; an image's conditions,
     per-image tables and figures on the Image. Masks, MIPs and the flatfield
-    go to the analysis dataset ``dataset_<id>``.
+    go to the analysis dataset ``<dataset name>_masks`` in the parallel
+    project ``<project name>_omero-screen`` (see :class:`PlateDataset`).
 
     Args:
         conn: An open OMERO connection.
@@ -652,6 +659,10 @@ class OmeroDatasetBackend(OmeroBackend):
                 dict(image_conditions),
                 ns=OmeroScreenNS.METADATA,
             )
+
+    def _flatfield_name(self) -> str:
+        """``<dataset name>_flatfield``, named after the source Dataset."""
+        return f"{self._run_object().getName()}_flatfield"
 
     def first_image_meta(self) -> ImageMeta | None:
         """Channels and pixel size of the images, which must all agree.

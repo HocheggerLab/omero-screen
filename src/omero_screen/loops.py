@@ -520,7 +520,12 @@ def process_wells(
     annotated = set(metadata.well_data["Well"])
     non_empty_wells = [u for u in units if u.key in annotated]
 
-    with ScreenProgress(metadata.plate_id, len(non_empty_wells)) as prog:
+    with ScreenProgress(
+        metadata.plate_id,
+        len(non_empty_wells),
+        run=run.kind.run,
+        unit=run.kind.unit,
+    ) as prog:
         for count, unit in enumerate(non_empty_wells):
             n_images = len(unit.fields)
             well_pos = unit.key
