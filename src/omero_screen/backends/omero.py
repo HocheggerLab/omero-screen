@@ -478,6 +478,10 @@ class OmeroBackend:
         """The plate's well positions, in OMERO's order."""
         return [w.getWellPos() for w in self.plate().listChildren()]
 
+    def unit_names(self) -> dict[str, str]:
+        """The plate's wells, named by their position."""
+        return {key: key for key in self.unit_keys()}
+
     def load_metadata_sheet(self) -> dict[str, pd.DataFrame] | None:
         """The Excel file attached to the run, parsed, or None."""
         files = get_file_attachments(self._run_object(), ".xlsx")
@@ -621,6 +625,10 @@ class OmeroDatasetBackend(OmeroBackend):
     def unit_keys(self) -> list[str]:
         """The Dataset's image ids (as strings), in id order."""
         return list(self.images())
+
+    def unit_names(self) -> dict[str, str]:
+        """The Dataset's image names by image id, in id order."""
+        return {key: image.getName() for key, image in self.images().items()}
 
     def read_unit_metadata(self) -> dict[str, dict[str, Any]]:
         """Each image's conditions (its metadata annotations but the pointers)."""

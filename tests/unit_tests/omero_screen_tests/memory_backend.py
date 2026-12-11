@@ -234,6 +234,9 @@ class MemoryBackend:
     def unit_keys(self) -> list[str]:
         return [u.key for u in self._units]
 
+    def unit_names(self) -> dict[str, str]:
+        return {u.key: u.name or u.key for u in self._units}
+
     def load_metadata_sheet(self) -> dict[str, pd.DataFrame] | None:
         return self.sheet
 

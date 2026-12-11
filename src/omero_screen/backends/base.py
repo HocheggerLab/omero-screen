@@ -360,6 +360,14 @@ class MetadataStore(Protocol):
         """Keys of all of the run's units, in backend order."""
         ...
 
+    def unit_names(self) -> dict[str, str]:
+        """Each unit's display name by key, in backend order.
+
+        A Dataset's image names locate its images for a sheet keyed by
+        ``Acquisition`` / ``Position``; a plate's wells are named by their key.
+        """
+        ...
+
     def load_metadata_sheet(self) -> dict[str, pd.DataFrame] | None:
         """The attached metadata sheet (sheet name -> table), or None.
 

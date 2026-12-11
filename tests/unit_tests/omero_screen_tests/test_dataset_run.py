@@ -39,6 +39,7 @@ from omero_screen.loops import (
 from omero_screen.metadata_parser import (
     MetadataParser,
     check_selected_wells,
+    parse_image_name,
     sheet_to_metadata,
     validate_well_data,
 )
@@ -105,6 +106,7 @@ class TestDatasetSheet:
         assert "Image" not in well_data, "the name column is for the reader"
         assert "Image_ID" not in well_data
         assert well_data["dose"] == [0, 10]
+        assert well_data["group"] == ["11", "12"], "no Group: each image"
         assert empty == []
 
     def test_one_row_applies_to_every_image(self) -> None:
@@ -116,6 +118,7 @@ class TestDatasetSheet:
             "Well": ["1", "2", "3"],
             "cell_line": ["RPE-1"] * 3,
             "dose": [5] * 3,
+            "group": ["all"] * 3,
         }
 
     def test_several_rows_need_image_ids(self) -> None:
@@ -142,6 +145,159 @@ class TestDatasetSheet:
         )
         assert well_data["Well"] == ["1"]
         assert empty == ["2"]
+
+
+# --------------------------------------------------------------------------
+# The sheet: Acquisition / Position rows, matched by image name
+# --------------------------------------------------------------------------
+
+#: Two Micro-Manager acquisitions ("coverslips") of three positions each, as
+#: OMERO names a multi-position OME-TIFF; plus a 4-well slide of 8 positions.
+MM = "261211_omeroscreen_sampledata_{}_1"
+NAMES = {
+    str(100 + 3 * a + p): f"{MM.format(c)}_MMStack_Pos0.ome.tif "
+    f"[{MM.format(c)}_MMStack_Pos{p}]"
+    for a, c in enumerate(("02", "03"))
+    for p in range(3)
+} | {str(200 + p): f"slide_A_Pos{p:02d}.tif" for p in range(8)}
+
+
+def _acq_sheet(**columns: list[Any]) -> dict[str, pd.DataFrame]:
+    n = len(next(iter(columns.values())))
+    return {
+        "Sheet1": CHANNELS,
+        "Sheet2": pd.DataFrame({**columns, "cell_line": ["RPE-1"] * n}),
+    }
+
+
+class TestImageNames:
+    @pytest.mark.parametrize(
+        ("name", "expected"),
+        [
+            (
+                "x_MMStack_Pos0.ome.tif [exp_02_1_MMStack_Pos1]",
+                ("exp_02_1", 1),
+            ),
+            ("exp_MMStack_Pos12.ome.tif", ("exp", 12)),
+            ("slide_A_Pos03.tif", ("slide_A", 3)),
+            ("well-Position_4.ome.tiff", ("well", 4)),
+            ("tracking_ctrl_1.ome.tif", ("tracking_ctrl_1", None)),
+        ],
+    )
+    def test_acquisition_and_position(self, name, expected) -> None:
+        assert parse_image_name(name) == expected
+
+
+class TestAcquisitionSheet:
+    def test_coverslips_are_groups(self) -> None:
+        """One row per acquisition: all its positions, one group each."""
+        _, wd, _ = sheet_to_metadata(
+            _acq_sheet(
+                Acquisition=["sampledata_02_1", "sampledata_03_1"],
+                Group=["cs1", "cs2"],
+                condition=["ctrl", "siCycA"],
+            ),
+            DATASET,
+            list(NAMES),
+            NAMES,
+        )
+        assert wd["Well"] == ["100", "101", "102", "103", "104", "105"]
+        assert wd["group"] == ["cs1"] * 3 + ["cs2"] * 3
+        assert wd["condition"] == ["ctrl"] * 3 + ["siCycA"] * 3
+        assert "Acquisition" not in wd and "Group" not in wd
+
+    def test_positions_split_a_slide_into_wells(self) -> None:
+        """A 4-well slide: position ranges of one acquisition, label derived."""
+        _, wd, _ = sheet_to_metadata(
+            _acq_sheet(
+                Acquisition=["slide_A", "slide_A"],
+                Position=["0-3", "4,5,6,7"],
+                condition=["ctrl", "siCycA"],
+            ),
+            DATASET,
+            list(NAMES),
+            NAMES,
+        )
+        assert wd["Well"] == [str(200 + p) for p in range(8)]
+        assert wd["group"] == ["slide_A:0-3"] * 4 + ["slide_A:4,5,6,7"] * 4
+
+    def test_single_position_number(self) -> None:
+        _, wd, _ = sheet_to_metadata(
+            _acq_sheet(Acquisition=["slide_A"], Position=[2.0]),
+            DATASET,
+            list(NAMES),
+            NAMES,
+        )
+        assert wd["Well"] == ["202"]
+
+    def test_unmatched_images_are_skipped_with_a_warning(
+        self, warnings
+    ) -> None:
+        _, wd, _ = sheet_to_metadata(
+            _acq_sheet(Acquisition=["sampledata_02_1"]),
+            DATASET,
+            list(NAMES),
+            NAMES,
+        )
+        assert wd["Well"] == ["100", "101", "102"]
+        assert "11 image(s) match no Sheet2 row" in warnings[0]
+
+    @pytest.mark.parametrize(
+        ("columns", "message"),
+        [
+            ({"Acquisition": ["nope"]}, "matches no image of the dataset"),
+            ({"Acquisition": ["sampledata"]}, "matches several acquisitions"),
+            (
+                {"Acquisition": ["slide_A"], "Position": ["9"]},
+                "matches no image",
+            ),
+            (
+                {
+                    "Acquisition": ["slide_A", "slide_A"],
+                    "Position": ["0-3", "3"],
+                },
+                "is matched by Sheet2 rows 2 and 3",
+            ),
+            (
+                {
+                    "Acquisition": ["sampledata_02_1", "sampledata_03_1"],
+                    "Group": ["x", "x"],
+                },
+                "have the same Group",
+            ),
+            (
+                {"Acquisition": ["slide_A"], "Position": ["first"]},
+                "Invalid Position",
+            ),
+        ],
+    )
+    def test_errors(self, columns, message) -> None:
+        with pytest.raises(ExcelParsingError, match=message):
+            sheet_to_metadata(
+                _acq_sheet(**columns), DATASET, list(NAMES), NAMES
+            )
+
+    def test_parser_reads_names_from_the_store(self) -> None:
+        """MetadataParser hands the image names to the sheet."""
+        store = MemoryBackend(
+            units=[
+                UnitInfo(
+                    k, int(k), (make_field(int(k), position=None),), name=n
+                )
+                for k, n in NAMES.items()
+            ],
+            run=RunInfo(5, "acq", kind=DATASET),
+        )
+        store.sheet = _acq_sheet(
+            Acquisition=["sampledata_02_1", "sampledata_03_1"],
+            condition=["ctrl", "siCycA"],
+        )
+        store.image_meta = ImageMeta(2, 0.6, 0.6)
+        parser = MetadataParser(store, 5)
+        parser.manage_metadata()
+        assert store.unit_metadata["100"]["group"] == "sampledata_02_1"
+        assert store.unit_metadata["105"]["condition"] == "siCycA"
+        assert "200" not in store.unit_metadata
 
 
 class TestDatasetValidation:
@@ -193,8 +349,8 @@ class TestDatasetParser:
         assert parser.kind is DATASET
         assert store.run_metadata == {"DAPI": "0", "Tub": "1"}
         assert store.unit_metadata == {
-            "1": {"cell_line": "RPE-1"},
-            "3": {"cell_line": "RPE-1"},
+            "1": {"cell_line": "RPE-1", "group": "1"},
+            "3": {"cell_line": "RPE-1", "group": "3"},
         }
         assert store.sheet is None
         assert parser.pixel_size == 0.6
@@ -205,8 +361,8 @@ class TestDatasetParser:
         )
         MetadataParser(store, 5).manage_metadata()
         assert store.unit_metadata == {
-            "1": {"cell_line": "RPE-1", "dose": 1},
-            "2": {"cell_line": "RPE-1", "dose": 1},
+            "1": {"cell_line": "RPE-1", "dose": 1, "group": "all"},
+            "2": {"cell_line": "RPE-1", "dose": 1, "group": "all"},
         }
 
     def test_image_run_reads_annotations(self) -> None:

@@ -220,23 +220,251 @@ def _image_id_key(value: Any) -> str:
     return str(value).strip()
 
 
+#: Sheet2 columns that locate a dataset's images by name (see
+#: :func:`parse_image_name`); the ``Group`` column labels the well-like group.
+ACQUISITION_COLUMN = "Acquisition"
+POSITION_COLUMN = "Position"
+GROUP_COLUMN = "Group"
+#: The group label's key in the conditions and the results tables.
+GROUP_KEY = "group"
+
+_POSITION_RE = re.compile(
+    r"^(?P<acq>.*?)(?:[_-]MMStack)?[_ -]Pos(?:ition)?[_ -]?(?P<pos>\d+)$",
+    re.IGNORECASE,
+)
+_IMAGE_SUFFIXES = (
+    ".ome.tiff",
+    ".ome.tif",
+    ".ome.zarr",
+    ".tiff",
+    ".tif",
+    ".nd2",
+    ".czi",
+)
+
+
+def parse_image_name(name: str) -> tuple[str, int | None]:
+    """Split an image name into its acquisition and stage position.
+
+    Micro-Manager names each position ``<acquisition>_MMStack_Pos<N>``; OMERO
+    shows a multi-position file as ``<file> [<series name>]``, and the series
+    name is what identifies the position. ``…_Pos3``, ``…_Position_3`` and
+    ``…-Pos03`` are recognised too. A name without a position is an
+    acquisition of its own, with position None.
+
+    Examples:
+        >>> parse_image_name("x_MMStack_Pos0.ome.tif [exp_02_1_MMStack_Pos1]")
+        ('exp_02_1', 1)
+        >>> parse_image_name("slide.ome.tif")
+        ('slide', None)
+    """
+    text = name.strip()
+    if (bracket := re.search(r"\[([^\]]+)\]\s*$", text)) is not None:
+        text = bracket.group(1).strip()
+    lowered = text.lower()
+    for suffix in _IMAGE_SUFFIXES:
+        if lowered.endswith(suffix):
+            text = text[: -len(suffix)]
+            break
+    if (match := _POSITION_RE.match(text)) is not None:
+        return match.group("acq"), int(match.group("pos"))
+    return text, None
+
+
+def _parse_positions(value: Any) -> set[int] | None:
+    """A ``Position`` cell as a set of positions; None (empty cell) means all.
+
+    Accepts ``3``, ``3.0``, ``"0-3"``, ``"0, 2, 5"`` and mixes (``"0-2,7"``).
+
+    Raises:
+        ExcelParsingError: If the cell is not a list of positions or ranges.
+    """
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    if isinstance(value, int | float) and float(value).is_integer():
+        return {int(value)}
+    text = str(value).strip()
+    if not text:
+        return None
+    positions: set[int] = set()
+    for part in text.split(","):
+        part = part.strip()
+        if (rng := re.fullmatch(r"(\d+)\s*-\s*(\d+)", part)) is not None:
+            start, end = int(rng.group(1)), int(rng.group(2))
+            positions.update(range(min(start, end), max(start, end) + 1))
+        elif part.isdigit():
+            positions.add(int(part))
+        else:
+            raise ExcelParsingError(
+                f"Invalid Position {value!r}: use numbers and ranges such as "
+                "0-3 or 0,2,5",
+                logger,
+            )
+    return positions
+
+
+def _match_acquisition(value: Any, acquisitions: Collection[str]) -> str:
+    """The acquisition a Sheet2 ``Acquisition`` cell names.
+
+    The cell is the full acquisition name, or any part of it that occurs in
+    exactly one acquisition (``sampledata_02_1`` for
+    ``261211_omeroscreen_sampledata_02_1``).
+
+    Raises:
+        ExcelParsingError: If it matches no acquisition, or several.
+    """
+    text = str(value).strip()
+    if text in acquisitions:
+        return text
+    hits = sorted(a for a in acquisitions if text in a)
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        raise ExcelParsingError(
+            f"Acquisition {text!r} matches no image of the dataset "
+            f"(acquisitions: {', '.join(sorted(acquisitions))})",
+            logger,
+        )
+    raise ExcelParsingError(
+        f"Acquisition {text!r} matches several acquisitions "
+        f"({', '.join(hits)}); use more of the name",
+        logger,
+    )
+
+
+def _rows_by_acquisition(
+    df: pd.DataFrame, unit_names: Mapping[str, str]
+) -> pd.DataFrame:
+    """Expand an Acquisition/Position Sheet2 to one row per matched image.
+
+    Each row is a well-like group: the images of its acquisition at its
+    positions (all of them if Position is empty). The group's label is the
+    row's ``Group`` cell, else ``<acquisition part>`` or
+    ``<acquisition part>:<positions>`` as written in the sheet.
+
+    Raises:
+        ExcelParsingError: If a row matches no image, an image is matched by
+            two rows, or two rows share a group label.
+    """
+    parsed = {key: parse_image_name(name) for key, name in unit_names.items()}
+    acquisitions = {acq for acq, _ in parsed.values()}
+    owner: dict[str, int] = {}
+    labels: dict[str, int] = {}
+    rows: list[dict[str, Any]] = []
+    conditions = [
+        c
+        for c in df.columns
+        if c
+        not in (ACQUISITION_COLUMN, POSITION_COLUMN, GROUP_COLUMN, "Image")
+    ]
+    for i, (_, row) in enumerate(df.iterrows()):
+        n = i + 2  # the Excel row number, after the header
+        acq = _match_acquisition(row[ACQUISITION_COLUMN], acquisitions)
+        positions = (
+            _parse_positions(row[POSITION_COLUMN])
+            if POSITION_COLUMN in df.columns
+            else None
+        )
+        keys = [
+            key
+            for key, (a, pos) in parsed.items()
+            if a == acq and (positions is None or pos in positions)
+        ]
+        if not keys:
+            raise ExcelParsingError(
+                f"Sheet2 row {n} ({acq}, Position {row.get(POSITION_COLUMN)}) "
+                "matches no image",
+                logger,
+            )
+        group = row.get(GROUP_COLUMN)
+        if group is None or (isinstance(group, float) and pd.isna(group)):
+            group = str(row[ACQUISITION_COLUMN]).strip()
+            if positions is not None:
+                group += f":{str(row[POSITION_COLUMN]).strip()}"
+        group = str(group).strip()
+        if group in labels:
+            raise ExcelParsingError(
+                f"Sheet2 rows {labels[group]} and {n} have the same Group "
+                f"{group!r}; each row is one group",
+                logger,
+            )
+        labels[group] = n
+        for key in keys:
+            if key in owner:
+                raise ExcelParsingError(
+                    f"Image {key} ({unit_names[key]}) is matched by Sheet2 "
+                    f"rows {owner[key]} and {n}",
+                    logger,
+                )
+            owner[key] = n
+            rows.append(
+                {
+                    "Well": key,
+                    **{c: row[c] for c in conditions},
+                    GROUP_KEY: group,
+                }
+            )
+    unmatched = [k for k in unit_names if k not in owner]
+    if unmatched:
+        logger.warning(
+            f"{len(unmatched):d} image(s) match no Sheet2 row and are skipped: "
+            + ", ".join(f"{k} ({unit_names[k]})" for k in unmatched)
+        )
+    order = {key: i for i, key in enumerate(unit_names)}
+    rows.sort(key=lambda r: order[r["Well"]])
+    return pd.DataFrame(rows)
+
+
+def _with_group(df: pd.DataFrame, default: Sequence[str]) -> pd.DataFrame:
+    """``df`` with a ``group`` column: its ``Group`` cells, else ``default``."""
+    df = df.copy()
+    if GROUP_COLUMN in df.columns:
+        given = df.pop(GROUP_COLUMN)
+        df[GROUP_KEY] = [
+            d
+            if g is None or (isinstance(g, float) and pd.isna(g))
+            else str(g).strip()
+            for g, d in zip(given, default, strict=True)
+        ]
+    else:
+        df[GROUP_KEY] = list(default)
+    return df
+
+
 def _unit_key_column(
-    df: pd.DataFrame, kind: RunKind, unit_keys: Sequence[str] | None
+    df: pd.DataFrame,
+    kind: RunKind,
+    unit_keys: Sequence[str] | None,
+    unit_names: Mapping[str, str] | None = None,
 ) -> pd.DataFrame:
     """Sheet2 with its key column as ``Well`` (the unit keys), whatever the kind.
 
-    A dataset's sheet is keyed by ``Image_ID`` (an ``Image`` name column is
-    for the reader and dropped). With ``kind.one_row_sheet``, a single row
-    without a key column applies to every unit in ``unit_keys``.
+    A dataset's sheet locates its images in one of three ways, each giving
+    every image a well-like ``group``:
+
+    - ``Acquisition`` (and optional ``Position``): each row is a group of
+      images, matched by name (see :func:`_rows_by_acquisition`);
+    - ``Image_ID``: one row per image (an ``Image`` name column is for the
+      reader and dropped); the group is the ``Group`` cell, else the image;
+    - a single row with neither: it applies to every image, as one group
+      (``Group``, else ``all``).
     """
     if kind.sheet_key == "Well" and "Well" in df.columns:
         return df
+    if kind.sheet_key != "Well" and ACQUISITION_COLUMN in df.columns:
+        if unit_names is None:
+            raise ExcelParsingError(
+                "Sheet2 has an Acquisition column, but the image names are "
+                "not available",
+                logger,
+            )
+        return _rows_by_acquisition(df, unit_names)
     if kind.sheet_key != "Well":
         df = df.drop(columns=["Image"], errors="ignore")
     if kind.sheet_key in df.columns:
         df = df.rename(columns={kind.sheet_key: "Well"})
         df["Well"] = [_image_id_key(v) for v in df["Well"]]
-        return df
+        return _with_group(df, list(df["Well"]))
     if kind.one_row_sheet and len(df) == 1 and unit_keys is not None:
         logger.info(
             f"Sheet2 has one row and no {kind.sheet_key} column: its "
@@ -246,11 +474,12 @@ def _unit_key_column(
             drop=True
         )
         expanded.insert(0, "Well", list(unit_keys))
-        return expanded
+        return _with_group(expanded, ["all"] * len(unit_keys))
     raise ExcelParsingError(
         f"Sheet2 has no {kind.sheet_key!r} column"
         + (
-            " (only a single-row sheet may omit it)"
+            f" or {ACQUISITION_COLUMN!r} column (only a single-row sheet may "
+            "omit both)"
             if kind.one_row_sheet
             else ""
         ),
@@ -262,6 +491,7 @@ def sheet_to_metadata(
     sheets: Mapping[str, pd.DataFrame] | None,
     kind: RunKind = PLATE,
     unit_keys: Sequence[str] | None = None,
+    unit_names: Mapping[str, str] | None = None,
 ) -> tuple[ChannelData, WellData, list[str]]:
     """Read the channel map and the unit conditions from a metadata sheet.
 
@@ -271,6 +501,8 @@ def sheet_to_metadata(
             plate, ``Image_ID`` for a dataset; ``cell_line``, conditions).
         kind: What the units are, which names Sheet2's key column.
         unit_keys: All of the run's units, for a single-row dataset sheet.
+        unit_names: Unit key -> name, for a dataset sheet that locates its
+            images by ``Acquisition`` / ``Position``.
 
     Returns:
         ``(channel_data, well_data, empty_wells)``. ``well_data["Well"]``
@@ -293,7 +525,7 @@ def sheet_to_metadata(
         for i in range(len(channels["Channels"]))
     }
     df = _normalize_cell_line_column(
-        _unit_key_column(sheets["Sheet2"], kind, unit_keys)
+        _unit_key_column(sheets["Sheet2"], kind, unit_keys, unit_names)
     )
     empty_mask = df["cell_line"].astype(str).str.strip() == "Empty"
     empty_wells = df.loc[empty_mask, "Well"].tolist()
@@ -744,7 +976,14 @@ class MetadataParser:
                     self.channel_data,
                     self.well_data,
                     self._empty_well_positions,
-                ) = sheet_to_metadata(sheet, self.kind, list(unit_keys))
+                ) = sheet_to_metadata(
+                    sheet,
+                    self.kind,
+                    list(unit_keys),
+                    self.store.unit_names()
+                    if self.kind.sheet_key != "Well"
+                    else None,
+                )
             except Exception as e:
                 raise ExcelParsingError(
                     f"Failed to parse Excel file: {str(e)}", logger

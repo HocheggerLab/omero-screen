@@ -62,20 +62,35 @@ and no channel annotation) is skipped with a warning.
 
 A **dataset** runs like a plate whose wells are its images. Each image is
 processed on its own: it gets its own conditions, and its rows keep its
-`image_id`. Images with the same condition values belong to the same condition,
-just as fields belong to a well. The Excel file is attached to the dataset:
+`image_id`. A dataset is one experiment: image all coverslips (or the chambers
+of a slide) and import them into the same dataset. The Excel file is attached
+to the dataset:
 
 - `Sheet1` lists the channels, exactly as for a plate.
-- `Sheet2` has one row per image. Its key column is `Image_ID`, the OMERO image
-  id; an `Image` column with the image name may be added for readability and is
-  ignored. If every image has the same condition, `Sheet2` can be a single row
-  with no `Image_ID` column; it then applies to all images.
+- `Sheet2` locates the images in one of three ways. Each gives every image a
+  `group`, the dataset's counterpart of a well, which CellView uses to group
+  images like the fields of a well:
+  - **By name**, with an `Acquisition` column and an optional `Position`
+    column. An acquisition is the image name without its position:
+    Micro-Manager's `exp_02_1_MMStack_Pos3` is acquisition `exp_02_1`,
+    position 3. `Acquisition` may be any part of the name that occurs in one
+    acquisition only. `Position` takes numbers and ranges (`0-3`, `0,2,5`);
+    left empty, the row covers every position. Each row is one group: a
+    coverslip (one acquisition) or a chamber of a multi-well slide (a range of
+    positions). An optional `Group` column names it (`cs1`); otherwise the
+    label is the row's acquisition and positions. An image matched by two rows,
+    or a row that matches no image, is an error. The sheet does not depend on
+    image ids, so it can be written before the import.
+  - **By id**, with an `Image_ID` column (the OMERO image id), one row per
+    image; an `Image` column with the image name may be added for readability
+    and is ignored. The group is the `Group` cell, or the image itself.
+  - **One row** with neither column applies to every image, as one group.
 
 As for plates, images not listed in `Sheet2` are skipped with a warning, and a
 listed `Image_ID` that is not in the dataset is an error. Every image must have
 the same channels and pixel size. The results go on the dataset, with columns
-`dataset_id` and `image_name` where a plate has `plate_id`, `well` and
-`well_id`. `--image` re-runs some images and merges their rows into the
+`dataset_id`, `image_name` and `group` where a plate has `plate_id`, `well`
+and `well_id`. `--image` re-runs some images and merges their rows into the
 dataset's results, the way `--well` does for a plate. `--inference` works as
 for plates; its galleries go on the dataset.
 
