@@ -26,15 +26,13 @@ from typing import Any
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from ezomero import get_image
 from loguru import logger
-from omero.gateway import BlitzGateway, ImageWrapper, WellWrapper
-from omero_utils.images import parse_mip, upload_masks
 from omero_utils.stitching import assign_tile_by_centroid
 from pandas.api.types import is_integer_dtype
 from skimage import measure
 
 from omero_screen import default_config
+from omero_screen.backends.base import FieldInfo, Source, Store
 from omero_screen.benchmarking import get_benchmark
 from omero_screen.general_functions import filter_segmentation, scale_img
 from omero_screen.image_classifier import ImageClassifier
@@ -132,40 +130,41 @@ class Image:
         cell_line (str): Cell line name for the current well.
 
     Args:
-        conn (BlitzGateway): OMERO server connection.
-        well (WellWrapper): OMERO WellWrapper object for the current well.
-        image_obj (ImageWrapper): OMERO ImageWrapper object for the image.
+        source: Where the field's pixels are read from.
+        store: Where its masks are found and stored.
+        field: The field (one image of the well).
+        well_pos: Position of the field's well (e.g. ``A1``).
         metadata (MetadataParser): Metadata parser with channel and plate information.
-        dataset_id (int): OMERO dataset ID.
         flatfield_dict (dict[str, np.ndarray]): Flatfield correction masks for each channel.
     """
 
     def __init__(
         self,
-        conn: BlitzGateway,
-        well: WellWrapper,
-        image_obj: ImageWrapper,
+        source: Source,
+        store: Store,
+        field: FieldInfo,
+        well_pos: str,
         metadata: MetadataParser,
-        dataset_id: int,
         flatfield_dict: dict[str, npt.NDArray[Any]],
         border: int = 5,
     ):
         """Initializes the Image object for segmentation and correction.
 
         Args:
-            conn (BlitzGateway): OMERO server connection.
-            well (WellWrapper): OMERO WellWrapper object for the current well.
-            image_obj (ImageWrapper): OMERO ImageWrapper object for the image.
+            source: Where the field's pixels are read from.
+            store: Where its masks are found and stored.
+            field: The field (one image of the well).
+            well_pos: Position of the field's well (e.g. ``A1``).
             metadata (MetadataParser): Metadata parser with channel and plate information.
-            dataset_id (int): OMERO dataset ID.
             flatfield_dict (dict[str, np.ndarray]): Flatfield correction masks for each channel.
             border: Width of the border examined when filtering segmented objects (negative to disable).
         """
-        self._conn = conn
-        self._well = well
-        self.omero_image = image_obj
+        self._source = source
+        self._store = store
+        self.field = field
+        self.image_id = field.image_id
+        self.well_pos = well_pos
         self._meta_data = metadata
-        self.dataset_id = dataset_id
         self._flatfield_dict = flatfield_dict
         self._border = border
 
@@ -185,7 +184,6 @@ class Image:
         self._cell_channel: str | None = self._meta_data.channel_roles.get(
             "cell"
         )
-        self.well_pos = self._well.getWellPos()
         self.cell_line = self._meta_data.well_conditions(self.well_pos)[
             "cell_line"
         ]
@@ -197,11 +195,9 @@ class Image:
             dict[str, npt.NDArray[Any]]: Dictionary mapping channel names to flatfield-corrected image arrays.
         """
         img_dict = {}
-        image_id = self.omero_image.getId()
-        if self.omero_image.getSizeZ() > 1:
-            array = parse_mip(self._conn, image_id, self.dataset_id)
-        else:
-            _, array = get_image(self._conn, image_id)
+        image_id = self.image_id
+        # A Z-stack is analysed as its maximum-intensity projection.
+        array = self._source.read_field(self.field, z_project=True)
 
         for ch, idx in self.channels.items():
             ch_idx = int(idx)
@@ -248,33 +244,10 @@ class Image:
         # Reuse existing masks if the plate has already been segmented.
         # ``--delete`` removes them up front, so this finds nothing and the
         # segmentation below runs from scratch.
-        image_name = f"{self.omero_image.getId()}_segmentation"
-        dataset = self._conn.getObject("Dataset", self.dataset_id)
         n_mask, c_mask, cyto_mask = None, None, None
-        matches = [
-            image
-            for image in dataset.listChildren()
-            if image.getName() == image_name
-        ]
-        if matches:
-            # Older runs uploaded a new mask without removing the previous
-            # one, so the same name can appear several times. Take the
-            # highest id — the most recent upload, and the one the source
-            # image's map annotation points at. Taking whichever came first
-            # out of ``listChildren()`` meant measurements could silently be
-            # computed from a stale run's mask.
-            image = max(matches, key=lambda i: int(i.getId()))
-            image_id = image.getId()
-            if len(matches) > 1:
-                logger.warning(
-                    f"{len(matches):d} masks named {image_name!r} "
-                    f"({sorted(int(i.getId()) for i in matches)}); reusing the "
-                    f"most recent ({int(image_id):d}). Re-run with --delete to "
-                    "clear the duplicates."
-                )
-            logger.info(f"Segmentation masks found for image {image_id}")
-            # masks is TZYXC
-            _, masks = get_image(self._conn, image_id)
+        # masks is TZYXC
+        masks = self._store.load_field_masks(self.field)
+        if masks is not None:
             if masks.shape[-1] == 2:
                 n_mask, c_mask = masks[..., 0], masks[..., 1]
                 cyto_mask = self._get_cyto(n_mask, c_mask)
@@ -291,13 +264,7 @@ class Image:
             else:
                 n_mask = self._compact_mask(n_mask)
 
-            upload_masks(
-                self._conn,
-                self.dataset_id,
-                self.omero_image,
-                n_mask,
-                c_mask,
-            )
+            self._store.save_field_masks(self.field, n_mask, c_mask)
         return n_mask, c_mask, cyto_mask
 
     def _get_cyto(
@@ -381,7 +348,7 @@ class Image:
                 )
             except IndexError:
                 logger.warning(
-                    f"Nucleus segmentation failed for image {self.omero_image.getId()} (t={t:d}) — returning empty mask. This may indicate an issue with the image data or segmentation model."
+                    f"Nucleus segmentation failed for image {self.image_id} (t={t:d}) — returning empty mask. This may indicate an issue with the image data or segmentation model."
                 )
                 n_mask_array = np.zeros(scaled_img_t.shape, dtype=np.uint8)
             # Store the segmentation mask in the corresponding timepoint
@@ -463,7 +430,7 @@ class Image:
                 )
             except IndexError:
                 logger.warning(
-                    f"Cell segmentation failed for image {self.omero_image.getId()} (t={t:d}) — returning empty mask. This may indicate an issue with the image data or segmentation model '{model_name}'."
+                    f"Cell segmentation failed for image {self.image_id} (t={t:d}) — returning empty mask. This may indicate an issue with the image data or segmentation model '{model_name}'."
                 )
                 c_masks_array = np.zeros_like(comb_image_t).astype(np.uint8)
 
@@ -496,21 +463,6 @@ def _get_segmentation_model(model_name: str) -> SegmentationModel:
     return SegmentationModel(model_name)
 
 
-class _SyntheticOmeroImage:
-    """Minimal stand-in for omero.gateway.ImageWrapper.
-
-    ImageProperties only calls ``.getId()`` on the wrapper, so this
-    suffices for the stitched-mode path where the well is treated as a
-    single synthetic image (id = first OMERO image id in the well).
-    """
-
-    def __init__(self, image_id: int):
-        self._id = image_id
-
-    def getId(self) -> int:  # noqa: N802 — mirrors OMERO API
-        return self._id
-
-
 class StitchedWellImage:
     """Adapter exposing the Image surface that ImageProperties consumes.
 
@@ -523,7 +475,7 @@ class StitchedWellImage:
         n_mask: (T, Y, X) nucleus labels
         c_mask: None
         cyto_mask: None
-        omero_image: synthetic wrapper with ``getId()``
+        image_id: synthetic image id (the well's first field)
         well_pos: well position string
     """
 
@@ -574,7 +526,7 @@ class StitchedWellImage:
         self._nucleus_channel = nucleus_channel
         self._cell_channel: str | None = cell_channel
         self.well_pos = well_pos
-        self.omero_image = _SyntheticOmeroImage(synthetic_image_id)
+        self.image_id = synthetic_image_id
         self.field_image_ids = field_image_ids
         self.field_offsets = field_offsets
         self.tile_h = tile_h
@@ -667,8 +619,8 @@ class ImageProperties:
         quality_df (pd.DataFrame): DataFrame containing quality control metrics for each channel.
         plate_name (str): Name of the plate.
         _cond_dict (dict): Experimental conditions for the current well.
-        _well (WellWrapper): OMERO WellWrapper object for the current well.
-        _well_id (int): OMERO Well ID.
+        _well_pos (str): Position of the well (e.g. ``A1``).
+        _well_id (int): Id of the well.
         _image (Image): Image object containing segmentation masks and corrected images.
         _meta_data (MetadataParser): Metadata parser with channel and plate information.
         _overlay (pd.DataFrame): DataFrame linking nuclear IDs with cell IDs
@@ -679,7 +631,9 @@ class ImageProperties:
 
     def __init__(
         self,
-        well: WellWrapper,
+        well_pos: str,
+        well_id: int,
+        plate_name: str,
         image_obj: Image | StitchedWellImage,
         meta_data: MetadataParser,
         featurelist: FeatureConfig = default_config.FEATURELIST,
@@ -689,7 +643,9 @@ class ImageProperties:
         """Initializes the ImageProperties object for feature extraction and data aggregation.
 
         Args:
-            well (WellWrapper): OMERO WellWrapper object for the current well.
+            well_pos: Position of the well (e.g. ``A1``).
+            well_id: Id of the well (``well_id`` column).
+            plate_name: Name of the plate (``experiment`` column).
             image_obj: Image object, or a stitched well, with segmentation masks and corrected images.
             meta_data (MetadataParser): Metadata parser with channel and plate information.
             featurelist: Feature configuration — structured ``{"intensity": [...],
@@ -701,16 +657,15 @@ class ImageProperties:
                 columns are left NaN and ``Cyto_ID`` is 0. Used for tracked
                 timelapses, where dropping a row breaks the track.
         """
-        self._well = well
-        self._well_id = well.getId()
+        self._well_pos = well_pos
+        self._well_id = well_id
         self._image = image_obj
         self._meta_data = meta_data
         self._keep_unmatched_nuclei = keep_unmatched_nuclei
 
-        # Assumes the well parent is the plate
-        self.plate_name = well.getParent().getName()
+        self.plate_name = plate_name
         # Get the dict[str, Any] for the given well
-        self._cond_dict = meta_data.well_conditions(well.getWellPos())
+        self._cond_dict = meta_data.well_conditions(well_pos)
         self._overlay = self._overlay_mask()
         self.image_df = self._combine_channels(featurelist)
         self._add_background()
@@ -839,7 +794,7 @@ class ImageProperties:
         cond_list = [
             self.plate_name,
             self._meta_data.plate_id,
-            self._well.getWellPos(),
+            self._well_pos,
             self._well_id,
         ]
         cond_list.extend(iter(self._cond_dict.values()))
@@ -876,7 +831,7 @@ class ImageProperties:
                 field_idx
             ]
         else:
-            edited_props_data["image_id"] = self._image.omero_image.getId()
+            edited_props_data["image_id"] = self._image.image_id
 
         return edited_props_data.sort_values(by=["timepoint"]).reset_index(
             drop=True
@@ -1155,7 +1110,7 @@ class ImageProperties:
                 "experiment": [self.plate_name],
                 "plate_id": [self._meta_data.plate_id],
                 "position": [self._image.well_pos],
-                "image_id": [self._image.omero_image.getId()],
+                "image_id": [self._image.image_id],
                 "channel": [channel],
                 "intensity_median": [np.median(corr_img)],
             }

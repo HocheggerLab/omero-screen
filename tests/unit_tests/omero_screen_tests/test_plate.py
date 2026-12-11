@@ -1,16 +1,15 @@
-from omero.gateway import BlitzGateway
-from omero_screen.loops import plate_loop
 import os
-import pandas as pd
+from unittest.mock import MagicMock, patch
+
 import numpy as np
-from omero.rtypes import rstring
-from omero.model import ProjectI
+import pandas as pd
+from omero.gateway import BlitzGateway
 from omero_utils.omero_plate import base_plate, cleanup_plate
 
+from omero_screen.backends.omero import upload_images
+from omero_screen.loops import plate_loop
 from omero_screen.plate_dataset import PlateDataset
-from omero_screen.flatfield_corr import upload_images
 from tests.e2e_tests.e2e_setup import excel_file_handling
-from unittest.mock import MagicMock, patch
 
 
 def test_plate_image(omero_conn):

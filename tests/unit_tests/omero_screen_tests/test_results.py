@@ -64,7 +64,8 @@ def test_well_run_merges_both_tables() -> None:
 
 def test_cell_cycle_is_recomputed_from_the_merged_table() -> None:
     """Normalisation is per cell line over the whole plate, so the
-    cell-cycle table must see every well, not only the re-run ones."""
+    cell-cycle table must see every well, not only the re-run ones.
+    """
     with patch(
         "omero_screen.results.cellcycle_analysis",
         side_effect=lambda df, **kw: df.assign(phase="G1"),
@@ -110,7 +111,8 @@ def test_failed_cell_cycle_analysis_gives_none(caplog) -> None:
 
 def test_merged_columns_follow_the_new_rows() -> None:
     """A downloaded CSV has the saved column order; the merge must not
-    impose it on the result (a full run's order is the new rows')."""
+    impose it on the result (a full run's order is the new rows').
+    """
     old = pd.DataFrame({"v": [1], "extra": ["x"], "well": ["A2"]})
     new = pd.DataFrame({"well": ["A1"], "v": [10]})
     merged = replace_rows(old, new, "well", ["A1"])
@@ -126,7 +128,8 @@ def test_merging_different_columns_warns(caplog) -> None:
 
 def test_multinucleate_aggregation_keeps_cells_with_empty_text() -> None:
     """A class column empty for some cells (wells merged from a run without
-    inference) must not drop those cells from the cell-cycle table."""
+    inference) must not drop those cells from the cell-cycle table.
+    """
     from omero_screen.cellcycle_analysis import _agg_multinucleates
 
     df = pd.DataFrame(

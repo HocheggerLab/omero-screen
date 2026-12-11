@@ -1,6 +1,6 @@
 """Unit tests for well-loading helpers in ``omero_screen.loops``.
 
-OMERO objects are mocked so these run fast and offline. The focus is the
+Images come from an in-memory backend so these run fast and offline. The focus is the
 memory-critical contract: flatfield-corrected field stacks come back as
 float32 (not float64), which halves the resident size of the stitched canvas
 and everything derived from it on long multi-channel timelapses.
@@ -13,26 +13,32 @@ import numpy as np
 import pytest
 from omero_utils.message import PlateDataError
 
+from omero_screen.backends.base import UnitInfo
 from omero_screen.loops import (
-    _store_track_correction,
     _load_and_stitch_streaming,
     _load_well_fields,
     _should_stream_stitch,
     _stitch_well,
     _stitched_well_loop,
+    _store_track_correction,
 )
 from omero_screen.progress import ScreenProgress
+from tests.unit_tests.omero_screen_tests.memory_backend import (
+    MemoryBackend,
+    make_field,
+)
 
 
-def _well_with_dims(n_fields: int, n_t: int, side: int) -> MagicMock:
-    """A well whose first sample reports the given T and Y=X=side dims."""
-    well = MagicMock()
-    well.listChildren.return_value = [object()] * n_fields
-    img = well.getWellSample.return_value.getImage.return_value
-    img.getSizeT.return_value = n_t
-    img.getSizeY.return_value = side
-    img.getSizeX.return_value = side
-    return well
+def _well_with_dims(n_fields: int, n_t: int, side: int) -> UnitInfo:
+    """A well of ``n_fields`` fields with the given T and Y=X=side dims."""
+    return UnitInfo(
+        "A1",
+        1,
+        tuple(
+            make_field(i, index=i, shape=(n_t, 1, side, side, 1))
+            for i in range(n_fields)
+        ),
+    )
 
 
 def test_should_stream_env_override() -> None:
@@ -89,37 +95,50 @@ def test_should_stream_off_when_budget_unknown() -> None:
         assert _should_stream_stitch(well, metadata) is False
 
 
-def _mock_well(n_fields: int, offset_multiplier: float = 1) -> MagicMock:
-    """A WellWrapper mock with ``n_fields`` identical samples offset by their field position."""
-    well = MagicMock()
-    samples = []
-    for i in range(n_fields):
-        ws = MagicMock()
-        ws.getImage.return_value.getId.return_value = 42 + i
-        ws.getPosX.return_value.getValue.return_value = i * offset_multiplier
-        ws.getPosY.return_value.getValue.return_value = -i * offset_multiplier
-        samples.append(ws)
-    well.listChildren.return_value = samples
-    return well
+def _well(
+    field_data: dict[int, np.ndarray], offset_multiplier: float = 1
+) -> tuple[UnitInfo, MemoryBackend]:
+    """A well of the given fields and a backend holding their pixels.
+
+    Fields are laid out left to right at ``i * width * offset_multiplier``;
+    a multiplier of 0 gives every field the same position.
+    """
+    fields = []
+    for i, (fid, arr) in enumerate(field_data.items()):
+        x = arr.shape[3]
+        fields.append(
+            make_field(
+                fid,
+                index=i,
+                position=(float(i * x * offset_multiplier), 0.0),
+                shape=arr.shape,
+            )
+        )
+    unit = UnitInfo("A1", 1, tuple(fields))
+    return unit, MemoryBackend([unit], field_data)
 
 
-@patch("omero_screen.loops.get_image")
-def test_load_well_fields_returns_float32(mock_get_image: MagicMock) -> None:
-    """Flatfield-corrected stacks are float32, shaped (N_fields, T, Y, X)."""
-    # get_image returns (metadata, array) with array shaped (T, Z, Y, X, C).
-    array = (np.ones((3, 1, 4, 4, 2)) * 1000).astype(np.uint16)
-    mock_get_image.return_value = (None, array)
-
+def _metadata(channels: dict[str, int]) -> MagicMock:
     metadata = MagicMock()
     metadata.pixel_size = 1.2  # 10x: selects the historic stitch defaults
-    metadata.channel_data = {"DAPI": 0, "Tub": 1}
+    metadata.channel_data = channels
+    return metadata
+
+
+def test_load_well_fields_returns_float32() -> None:
+    """Flatfield-corrected stacks are float32, shaped (N_fields, T, Y, X)."""
+    # Pixels are (T, Z, Y, X, C).
+    array = (np.ones((3, 1, 4, 4, 2)) * 1000).astype(np.uint16)
+    unit, source = _well({42: array, 43: array.copy()})
+
+    metadata = _metadata({"DAPI": 0, "Tub": 1})
     flatfield = {
         "DAPI": np.ones((4, 4), dtype=np.float32),
         "Tub": np.ones((4, 4), dtype=np.float32),
     }
 
     stacked, positions, image_ids = _load_well_fields(
-        MagicMock(), _mock_well(2), metadata, 1, flatfield
+        source, unit, metadata, flatfield
     )
 
     assert set(stacked) == {"DAPI", "Tub"}
@@ -130,61 +149,19 @@ def test_load_well_fields_returns_float32(mock_get_image: MagicMock) -> None:
     assert image_ids == [42, 43]
 
 
-@patch("omero_screen.loops.get_image")
-def test_load_well_fields_throws_with_no_positions(
-    mock_get_image: MagicMock,
-) -> None:
+def test_load_well_fields_throws_with_no_positions() -> None:
     """Well with no sample positions."""
-    # get_image returns (metadata, array) with array shaped (T, Z, Y, X, C).
     array = (np.ones((3, 1, 4, 4, 2)) * 1000).astype(np.uint16)
-    mock_get_image.return_value = (None, array)
+    unit, source = _well({42: array, 43: array.copy()}, offset_multiplier=0)
 
-    metadata = MagicMock()
-    metadata.pixel_size = 1.2  # 10x: selects the historic stitch defaults
-    metadata.channel_data = {"DAPI": 0, "Tub": 1}
+    metadata = _metadata({"DAPI": 0, "Tub": 1})
     flatfield = {
         "DAPI": np.ones((4, 4), dtype=np.float32),
         "Tub": np.ones((4, 4), dtype=np.float32),
     }
 
     with pytest.raises(PlateDataError):
-        _load_well_fields(
-            MagicMock(),
-            _mock_well(2, offset_multiplier=0),
-            metadata,
-            1,
-            flatfield,
-        )
-
-
-def _streaming_well(
-    field_data: dict[int, np.ndarray], offset_multiplier: float = 1
-) -> MagicMock:
-    """A well whose samples expose ids/positions/dims for the streaming loader."""
-    ids = list(field_data)
-    well = MagicMock()
-    # Distinct stage positions per field so the stitch geometry is non-trivial.
-    samples = []
-    for i, fid in enumerate(ids):
-        s = MagicMock()
-        s.getImage.return_value.getId.return_value = fid
-        # dims from this field's array (T, Z, Y, X, C)
-        t, z, y, x, c = field_data[fid].shape
-        for attr, val in (
-            ("getSizeT", t),
-            ("getSizeZ", z),
-            ("getSizeY", y),
-            ("getSizeX", x),
-            ("getSizeC", c),
-        ):
-            getattr(s.getImage.return_value, attr).return_value = val
-        s.getPosX.return_value.getValue.return_value = float(
-            i * x * offset_multiplier
-        )
-        s.getPosY.return_value.getValue.return_value = 0.0
-        samples.append(s)
-    well.listChildren.return_value = samples
-    return well
+        _load_well_fields(source, unit, metadata, flatfield)
 
 
 def test_streaming_stitch_matches_nonstreaming() -> None:
@@ -200,40 +177,33 @@ def test_streaming_stitch_matches_nonstreaming() -> None:
         10: (rng.uniform(50, 4000, (3, 1, 5, 5, 2))).astype(np.uint16),
         11: (rng.uniform(50, 4000, (3, 1, 5, 5, 2))).astype(np.uint16),
     }
-    channels = {"DAPI": 0, "Tub": 1}
     flatfield = {
         "DAPI": np.ones((5, 5), dtype=np.float32),
         "Tub": np.ones((5, 5), dtype=np.float32),
     }
-    metadata = MagicMock()
-    metadata.pixel_size = 1.2  # 10x: selects the historic stitch defaults
-    metadata.channel_data = channels
-
-    def whole_field(conn, image_id, **kw):  # type: ignore[no-untyped-def]
-        arr = field_data[image_id]
-        start = kw.get("start_coords")
-        if start is not None:  # streaming: XYZCT, t is index 4
-            t = start[4]
-            arr = arr[t : t + 1]
-        return (None, arr)
+    metadata = _metadata({"DAPI": 0, "Tub": 1})
 
     # Non-streaming reference: load all fields, stitch the full stack.
-    with patch("omero_screen.loops.get_image", side_effect=whole_field):
-        stacked, positions, _ = _load_well_fields(
-            MagicMock(), _streaming_well(field_data), metadata, 1, flatfield
-        )
-        reference = _stitch_well(stacked, positions)
+    unit, source = _well(field_data)
+    stacked, positions, _ = _load_well_fields(
+        source, unit, metadata, flatfield
+    )
+    reference = _stitch_well(stacked, positions)
 
     # Streaming path on the same data.
-    with patch("omero_screen.loops.get_image", side_effect=whole_field):
-        canvas, _, _, tile_h, tile_w = _load_and_stitch_streaming(
-            MagicMock(), _streaming_well(field_data), metadata, flatfield
-        )
+    unit, source = _well(field_data)
+    canvas, _, _, tile_h, tile_w = _load_and_stitch_streaming(
+        source, unit, metadata, flatfield
+    )
 
     assert canvas.dtype == np.float32
     assert canvas.shape == reference.shape
     assert (tile_h, tile_w) == (5, 5)
     np.testing.assert_array_equal(canvas, reference)
+    # Streaming reads one timepoint of each field at a time.
+    assert sorted(source.reads) == [
+        (fid, t, None, False) for fid in (10, 11) for t in range(3)
+    ]
 
 
 def test_streaming_stitch_throws_with_no_positions() -> None:
@@ -244,23 +214,15 @@ def test_streaming_stitch_throws_with_no_positions() -> None:
         10: (rng.uniform(50, 4000, (3, 1, 5, 5, 2))).astype(np.uint16),
         11: (rng.uniform(50, 4000, (3, 1, 5, 5, 2))).astype(np.uint16),
     }
-    channels = {"DAPI": 0, "Tub": 1}
     flatfield = {
         "DAPI": np.ones((5, 5), dtype=np.float32),
         "Tub": np.ones((5, 5), dtype=np.float32),
     }
-    metadata = MagicMock()
-    metadata.pixel_size = 1.2  # 10x: selects the historic stitch defaults
-    metadata.channel_data = channels
+    metadata = _metadata({"DAPI": 0, "Tub": 1})
+    unit, source = _well(field_data, offset_multiplier=0)
 
-    # Non-streaming reference: load all fields, stitch the full stack.
     with pytest.raises(PlateDataError):
-        _load_and_stitch_streaming(
-            MagicMock(),
-            _streaming_well(field_data, offset_multiplier=0),
-            metadata,
-            flatfield,
-        )
+        _load_and_stitch_streaming(source, unit, metadata, flatfield)
 
 
 class _StopHere(Exception):
@@ -277,16 +239,22 @@ def test_stitched_well_loop_opens_progress_well() -> None:
     tick on the success path only.
     """
     prog = ScreenProgress(plate_id=1, n_wells=1)
-    well = MagicMock()
-    well.getWellPos.return_value = "A1"
-    well.listChildren.return_value = [object()] * 4
+    unit = _well_with_dims(n_fields=4, n_t=1, side=8)
+    backend = MemoryBackend([unit])
 
     with patch(
         "omero_screen.loops._should_stream_stitch", side_effect=_StopHere
     ):
         with pytest.raises(_StopHere):
             _stitched_well_loop(
-                MagicMock(), well, MagicMock(), 1, {}, None, prog=prog
+                backend,
+                backend,
+                unit,
+                backend.run_info(),
+                MagicMock(),
+                {},
+                None,
+                prog=prog,
             )
 
     assert prog._current_well == "A1"
@@ -297,40 +265,56 @@ def test_stitched_well_loop_opens_progress_well() -> None:
 def test_store_track_correction_replaces_the_stored_tables() -> None:
     """Old tables always go (they map the replaced masks); new ones are attached."""
     import pandas as pd
-
     from omero_screen_track.correction import CorrectionResult
 
-    well = MagicMock()
-    well.getWellPos.return_value = "C2"
+    unit = UnitInfo("C2", 1)
+    store = MemoryBackend([unit])
+    stale = pd.DataFrame({"old": [1]})
+    for name in (
+        "track_correction.csv",
+        "track_lineage.csv",
+        "track_events.csv",
+    ):
+        store.files.setdefault("C2", {})[name] = stale
+    store.files["C2"]["canvas.csv"] = stale  # not a correction table
     result = CorrectionResult(
         table=pd.DataFrame({"timepoint": [0], "label": [1], "track_id": [1]}),
         parents={1: 0},
         events=pd.DataFrame(),
         debris=set(),
     )
-    with (
-        patch("omero_screen.loops.delete_file_attachment") as delete,
-        patch("omero_screen.loops.attach_data") as attach,
-    ):
-        _store_track_correction(MagicMock(), well, result, {1: 0})
-    assert {c.kwargs["ends_with"] for c in delete.call_args_list} == {
+    _store_track_correction(store, unit, result, {1: 0})
+    assert store.names(unit) == {
+        "canvas.csv",
         "track_correction.csv",
         "track_lineage.csv",
         "track_events.csv",
     }
-    assert [c.args[3] for c in attach.call_args_list] == [
-        "track_correction",
-        "track_lineage",
-        "track_events",
+    # Attached afresh, in the order of CORRECTION_ATTACHMENTS
+    assert [n for n in store.files["C2"] if n.startswith("track_")] == [
+        "track_correction.csv",
+        "track_lineage.csv",
+        "track_events.csv",
     ]
+    assert all(
+        store.files["C2"][n] is not stale
+        for n in store.names(unit)
+        if n.startswith("track_")
+    )
 
 
 def test_store_track_correction_without_a_correction_only_removes() -> None:
     """A rerun without --track-correct must not leave a stale table behind."""
-    with (
-        patch("omero_screen.loops.delete_file_attachment") as delete,
-        patch("omero_screen.loops.attach_data") as attach,
+    import pandas as pd
+
+    unit = UnitInfo("C2", 1)
+    store = MemoryBackend([unit])
+    for name in (
+        "track_correction.csv",
+        "track_lineage.csv",
+        "track_events.csv",
+        "canvas.csv",
     ):
-        _store_track_correction(MagicMock(), MagicMock(), None, {})
-    assert delete.call_count == 3
-    attach.assert_not_called()
+        store.files.setdefault("C2", {})[name] = pd.DataFrame()
+    _store_track_correction(store, unit, None, {})
+    assert store.names(unit) == {"canvas.csv"}

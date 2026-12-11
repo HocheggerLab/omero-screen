@@ -1,12 +1,13 @@
 """``omero-screen <plate> --well A1 …``: run some wells, merge into the plate.
 
-OMERO is faked in memory. Covered: the well checks of the metadata parser,
+OMERO is faked in memory (the memory backend for the metadata checks and
+the pipeline's reads and writes, a fake plate for the download of the
+plate's results). Covered: the well checks of the metadata parser,
 the merge of the wells' rows into the plate's tables, the version warning,
 provenance on the wells, galleries kept off the plate, and scoped mask
 deletion.
 """
 
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -15,15 +16,20 @@ from omero.gateway import FileAnnotationWrapper
 from omero_utils.attachments import get_file_attachment_by_name
 from omero_utils.message import MetadataValidationError
 
-from omero_screen.constants import OmeroScreenNS
+from omero_screen.backends.base import UnitInfo
 from omero_screen.loops import _download_plate_results, _save_results
 from omero_screen.metadata_parser import (
     MetadataParser,
+    check_selected_wells,
     normalise_well_position,
 )
 from omero_screen.provenance import (
     record_provenance,
     warn_if_results_from_other_version,
+)
+from tests.unit_tests.omero_screen_tests.memory_backend import (
+    MemoryBackend,
+    make_units,
 )
 
 # --------------------------------------------------------------------------
@@ -70,23 +76,6 @@ class _Plate:
         return {a.getFile().getName() for a in self.annotations}
 
 
-class _Parser(MetadataParser):
-    """A parser over a fake plate, skipping the OMERO lookups of __init__."""
-
-    def __init__(self, plate_wells: list[str], annotated: list[str]) -> None:
-        self.plate_id = 1
-        self.plate = _Plate(plate_wells)
-        self.well_data = {
-            "Well": annotated,
-            "cell_line": ["RPE1"] * len(annotated),
-        }
-        self._empty_well_positions = []
-        self.selected_wells = None
-
-    def _get_plate(self):  # type: ignore[override]
-        return self.plate
-
-
 # --------------------------------------------------------------------------
 # Metadata checks
 # --------------------------------------------------------------------------
@@ -106,34 +95,51 @@ def test_well_positions_are_normalised(given: str, expected: str) -> None:
     assert normalise_well_position(given) == expected
 
 
+def _well_data(annotated: list[str]) -> dict[str, list[str]]:
+    """Well metadata listing the ``annotated`` wells."""
+    return {"Well": annotated, "cell_line": ["RPE1"] * len(annotated)}
+
+
 def test_selected_wells_are_normalised_and_deduplicated() -> None:
-    parser = _Parser(["A1", "A2", "B1"], annotated=["A1", "A2", "B1"])
-    assert parser._check_selected_wells(["b1", "A01", "A1"]) == ["B1", "A1"]
+    """The selection is normalised (a01 -> A1), order kept, duplicates dropped."""
+    wells = ["A1", "A2", "B1"]
+    assert check_selected_wells(
+        ["b1", "A01", "A1"], wells, _well_data(wells), 1
+    ) == ["B1", "A1"]
 
 
 def test_well_not_on_plate_is_an_error() -> None:
-    parser = _Parser(["A1", "A2"], annotated=["A1", "A2"])
+    """A well that is not on the plate is named in the error."""
+    wells = ["A1", "A2"]
     with pytest.raises(MetadataValidationError, match="not on plate 1: H12"):
-        parser._check_selected_wells(["A1", "H12"])
+        check_selected_wells(["A1", "H12"], wells, _well_data(wells), 1)
 
 
 def test_well_without_metadata_is_an_error() -> None:
     """Unannotated and Empty wells are both absent from well_data."""
-    parser = _Parser(["A1", "A2"], annotated=["A1"])
     with pytest.raises(MetadataValidationError, match="without metadata.*A2"):
-        parser._check_selected_wells(["A2"])
+        check_selected_wells(["A2"], ["A1", "A2"], _well_data(["A1"]), 1)
 
 
 def test_excel_file_stops_a_well_run() -> None:
     """The sheet would rewrite the whole plate, so a --well run refuses it."""
-    parser = _Parser(["A1"], annotated=["A1"])
-    with (
-        patch.object(_Parser, "_check_excel_file", return_value=MagicMock()),
-        patch.object(_Parser, "_parse_metadata") as parse,
-        pytest.raises(MetadataValidationError, match="Excel metadata file"),
-    ):
+    backend = MemoryBackend(make_units("A1"))
+    sheet = {
+        "Sheet1": pd.DataFrame({"Channels": ["DAPI"], "Index": [0]}),
+        "Sheet2": pd.DataFrame({"Well": ["A1"], "cell_line": ["HeLa"]}),
+    }
+    backend.sheet = sheet
+    backend.run_metadata = {"DAPI": "0"}
+    backend.unit_metadata = {"A1": {"cell_line": "RPE1"}}
+    parser = MetadataParser(backend, 1)
+    with pytest.raises(MetadataValidationError, match="Excel metadata file"):
         parser.manage_metadata(wells=["A1"])
-    parse.assert_not_called()
+    # Nothing was parsed or written, and the sheet is still attached
+    assert parser.channel_data == {}
+    assert parser.well_data == {}
+    assert backend.run_metadata == {"DAPI": "0"}
+    assert backend.unit_metadata == {"A1": {"cell_line": "RPE1"}}
+    assert backend.sheet is sheet
 
 
 # --------------------------------------------------------------------------
@@ -142,33 +148,27 @@ def test_excel_file_stops_a_well_run() -> None:
 
 
 def test_download_reads_the_plates_tables_by_exact_name() -> None:
-    plate = _Plate(
-        ["A1", "A2"],
-        files=["sample_final_data.csv", "final_data.csv", "quality_ctr.csv"],
-    )
-    conn = MagicMock()
-    conn.getObject.return_value = plate
-    with (
-        patch(
-            "omero_screen.loops.parse_csv_data",
-            side_effect=lambda ann: ann.getFile().getName(),
-        ),
-        patch(
-            "omero_screen.provenance.warn_if_results_from_other_version"
-        ) as warn,
-    ):
-        got = _download_plate_results(conn, 1, ["A1"])
-    assert got == ("final_data.csv", "quality_ctr.csv")
-    warn.assert_called_once_with(conn, 1)
-
-
-def test_download_without_plate_results_is_none() -> None:
-    conn = MagicMock()
-    conn.getObject.return_value = _Plate(["A1"], files=["protocol.pdf"])
+    store = MemoryBackend()
+    plate = store.files.setdefault(None, {})
+    for name in ("sample_final_data.csv", "final_data.csv", "quality_ctr.csv"):
+        plate[name] = pd.DataFrame({"name": [name]})
     with patch(
         "omero_screen.provenance.warn_if_results_from_other_version"
     ) as warn:
-        assert _download_plate_results(conn, 1, ["A1"]) == (None, None)
+        final, quality = _download_plate_results(store, 1, ["A1"])
+    assert final is not None and quality is not None
+    assert final["name"].tolist() == ["final_data.csv"]
+    assert quality["name"].tolist() == ["quality_ctr.csv"]
+    warn.assert_called_once_with(store, 1)
+
+
+def test_download_without_plate_results_is_none() -> None:
+    store = MemoryBackend()
+    store.files.setdefault(None, {})["protocol.pdf"] = b"pdf"
+    with patch(
+        "omero_screen.provenance.warn_if_results_from_other_version"
+    ) as warn:
+        assert _download_plate_results(store, 1, ["A1"]) == (None, None)
     warn.assert_not_called()
 
 
@@ -197,45 +197,34 @@ def test_exact_name_lookup_prefers_the_newest() -> None:
 def test_results_from_another_version_warn(
     previous: str | None, expected: str, caplog
 ) -> None:
-    annotations = (
-        {} if previous is None else {"version omero-screen": previous}
-    )
-    with (
-        patch("omero_screen.provenance._version", return_value="0.10.9"),
-        patch(
-            "omero_utils.map_anns.parse_annotations", return_value=annotations
-        ),
-    ):
-        warn_if_results_from_other_version(MagicMock(), 1)
+    store = MemoryBackend()
+    if previous is not None:
+        store.provenance[None] = {"version omero-screen": previous}
+    # A well's record must not be mistaken for the plate's.
+    store.provenance["A1"] = {"version omero-screen": "0.10.9"}
+    with patch("omero_screen.provenance._version", return_value="0.10.9"):
+        warn_if_results_from_other_version(store, 1)
     assert expected in caplog.text
 
 
 def test_results_from_the_same_version_do_not_warn(caplog) -> None:
-    with (
-        patch("omero_screen.provenance._version", return_value="0.10.9"),
-        patch(
-            "omero_utils.map_anns.parse_annotations",
-            return_value={"version omero-screen": "0.10.9"},
-        ),
-    ):
-        warn_if_results_from_other_version(MagicMock(), 1)
+    store = MemoryBackend()
+    store.provenance[None] = {"version omero-screen": "0.10.9"}
+    with patch("omero_screen.provenance._version", return_value="0.10.9"):
+        warn_if_results_from_other_version(store, 1)
     assert "pipeline version" not in caplog.text
 
 
 def test_well_run_records_provenance_on_the_wells_only() -> None:
-    plate = _Plate(["A1", "A2", "B1"])
-    conn = MagicMock()
-    conn.getObject.return_value = plate
-    with (
-        patch("omero_utils.map_anns.delete_map_annotations"),
-        patch("omero_utils.map_anns.add_map_annotations") as add,
-    ):
-        record_provenance(conn, 1, {"v": "1"}, well_positions=["A1", "B1"])
-    targets = [c.args[1] for c in add.call_args_list]
-    assert [t.getWellPos() for t in targets] == ["A1", "B1"]
-    assert all(
-        c.kwargs["ns"] == OmeroScreenNS.PROVENANCE for c in add.call_args_list
-    )
+    units = [UnitInfo(pos, i) for i, pos in enumerate(["A1", "A2", "B1"])]
+    store = MemoryBackend(units)
+    store.provenance[None] = {"v": "0"}
+    record_provenance(store, {"v": "1"}, units=store.units(["A1", "B1"]))
+    assert store.provenance == {
+        None: {"v": "0"},  # the plate keeps its last full run's record
+        "A1": {"v": "1"},
+        "B1": {"v": "1"},
+    }
 
 
 # --------------------------------------------------------------------------
@@ -244,39 +233,29 @@ def test_well_run_records_provenance_on_the_wells_only() -> None:
 
 
 def test_well_run_leaves_the_plate_galleries() -> None:
-    plate = _Plate([], files=["final_data.csv", "inference_mitotic.png"])
-    conn = MagicMock()
-    conn.getObject.return_value = plate
-    conn.deleteObject.side_effect = plate.annotations.remove
+    store = MemoryBackend()
+    plate = store.files.setdefault(None, {})
+    plate["final_data.csv"] = pd.DataFrame()
+    plate["inference_mitotic.png"] = "plate gallery"
 
-    with (
-        patch(
-            "omero_screen.loops.attach_data",
-            lambda c, d, o, t, **kw: o.annotations.append(
-                _file_ann(f"{t}.csv")
-            ),
-        ),
-        patch(
-            "omero_screen.loops.attach_figure",
-            lambda c, f, o, t: o.annotations.append(_file_ann(f"{t}.png")),
-        ),
-        patch("omero_screen.loops.quality_control_fig", return_value=None),
+    with patch(
+        "omero_screen.loops.quality_control_fig", return_value=MagicMock()
     ):
         _save_results(
-            conn,
+            store,
             pd.DataFrame({"a": [1]}),
             None,
             pd.DataFrame({"a": [1]}),
             {"other": MagicMock()},
-            SimpleNamespace(plate_id=1),
             galleries_on_plate=False,
         )
-    assert plate.names() == {
+    assert store.names() == {
         "final_data.csv",
         "quality_ctr.csv",
         "quality_ctr.png",
         "inference_mitotic.png",
     }
+    assert plate["inference_mitotic.png"] == "plate gallery"
 
 
 # --------------------------------------------------------------------------
@@ -309,18 +288,18 @@ def test_delete_masks_only_of_the_given_images() -> None:
 def test_well_galleries_are_replaced_and_removed_without_inference() -> None:
     from omero_screen.loops import _attach_well_galleries
 
-    well = _Plate([], files=["inference_old.png", "A1.png", "canvas.csv"])
-    conn = MagicMock()
-    conn.deleteObject.side_effect = well.annotations.remove
-    with patch(
-        "omero_screen.loops.attach_figure",
-        lambda c, f, o, t: o.annotations.append(_file_ann(f"{t}.png")),
-    ):
-        _attach_well_galleries(conn, well, {"m_normal": MagicMock()})
-        assert well.names() == {
-            "inference_m_normal.png",
-            "A1.png",
-            "canvas.csv",
-        }
-        _attach_well_galleries(conn, well, None)
-    assert well.names() == {"A1.png", "canvas.csv"}
+    unit = UnitInfo("A1", 1)
+    store = MemoryBackend([unit])
+    well = store.files.setdefault("A1", {})
+    for name in ("inference_old.png", "A1.png", "canvas.csv"):
+        well[name] = name
+    _attach_well_galleries(store, unit, {"m_normal": MagicMock()})
+    assert store.names(unit) == {
+        "inference_m_normal.png",
+        "A1.png",
+        "canvas.csv",
+    }
+    _attach_well_galleries(store, unit, None)
+    assert store.names(unit) == {"A1.png", "canvas.csv"}
+    # The plate is untouched
+    assert store.names() == set()

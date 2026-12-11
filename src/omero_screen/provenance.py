@@ -24,7 +24,7 @@ from typing import Any
 
 from loguru import logger
 
-from omero_screen.constants import OmeroScreenNS
+from omero_screen.backends.base import Store, Target, UnitInfo
 
 #: Packages whose versions are recorded.
 VERSIONED = ("omero-screen", "cellpose", "torch", "trackastra", "omero-py")
@@ -109,40 +109,26 @@ def run_provenance(
 
 
 def record_provenance(
-    conn: Any,
-    plate_id: int,
+    store: Store,
     record: dict[str, str],
-    well_positions: Sequence[str] | None = None,
+    units: Sequence[UnitInfo] | None = None,
 ) -> None:
-    """Replace the provenance annotation with ``record`` and log it.
+    """Replace the provenance record with ``record`` and log it.
 
     Args:
-        conn: OMERO connection.
-        plate_id: The plate that is processed.
+        store: Where the run's results are stored.
         record: The run's provenance, from :func:`run_provenance`.
-        well_positions: A ``--well`` run: the record goes on these wells, and
-            the plate keeps the provenance of its last full run, which
+        units: A ``--well`` run: the record goes on these wells, and the
+            run keeps the provenance of its last full run, which
             :func:`warn_if_results_from_other_version` compares against.
     """
-    from omero_utils.map_anns import (
-        add_map_annotations,
-        delete_map_annotations,
+    targets: list[Target] = [None] if units is None else list(units)
+    store.write_provenance(targets, record)
+    where = (
+        "the plate"
+        if units is None
+        else f"wells {', '.join(u.key for u in units)}"
     )
-
-    plate = conn.getObject("Plate", plate_id)
-    if plate is None:
-        logger.warning(f"Plate {plate_id} not found; provenance not recorded")
-        return
-    if well_positions is None:
-        targets = [plate]
-        where = f"plate {plate_id}"
-    else:
-        wanted = set(well_positions)
-        targets = [w for w in plate.listChildren() if w.getWellPos() in wanted]
-        where = f"wells {', '.join(well_positions)} of plate {plate_id}"
-    for target in targets:
-        delete_map_annotations(conn, target, ns=OmeroScreenNS.PROVENANCE)
-        add_map_annotations(conn, target, record, ns=OmeroScreenNS.PROVENANCE)
     lines = "\n".join(f"  {key}: {value}" for key, value in record.items())
     logger.info(f"Provenance of {where}:\n{lines}")
 
@@ -156,7 +142,7 @@ def _release(version_string: str) -> tuple[int, ...]:
     return tuple(int(part) for part in match[0].split(".")) if match else ()
 
 
-def warn_if_results_from_other_version(conn: Any, plate_id: int) -> None:
+def warn_if_results_from_other_version(store: Store, plate_id: int) -> None:
     """Warn before merging new rows into results of another pipeline version.
 
     A ``--well`` run merges its rows into the plate's existing tables. If those
@@ -165,12 +151,7 @@ def warn_if_results_from_other_version(conn: Any, plate_id: int) -> None:
     WARNING naming both. A plate with results but no provenance gets the same
     warning with the version unknown.
     """
-    from omero_utils.map_anns import parse_annotations
-
-    plate = conn.getObject("Plate", plate_id)
-    previous = parse_annotations(plate, ns=OmeroScreenNS.PROVENANCE).get(
-        "version omero-screen"
-    )
+    previous = store.read_provenance(None).get("version omero-screen")
     current = _version("omero-screen")
     if previous == current:
         return
