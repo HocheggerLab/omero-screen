@@ -120,15 +120,32 @@ def _(mo):
 
 
 @app.cell
-def _(df, variable_names):
-    # Set up your conditions here
+def _(df, mo, variable_names):
+    # Conditions: by default the first metadata variable of the plates (e.g.
+    # siRNA), with a recognised control (Scrm, ctrl, DMSO, ...) first.
+    # Edit these lines to choose other conditions or another order.
     data = df  # or e.g. df.assign(condition=df["drugA"] + " " + df["drugB"])
     condition_col = variable_names[0] if variable_names else "cell_line"
-    conditions = data[condition_col].unique().tolist()
+    _found = data[condition_col].dropna().unique().tolist()
+    _control_names = {
+        "scrm",
+        "scr",
+        "ctrl",
+        "control",
+        "nt",
+        "sicon",
+        "dmso",
+        "untreated",
+    }
+    control = next(
+        (c for c in _found if str(c).lower() in _control_names), _found[0]
+    )
+    conditions = [control, *[c for c in _found if c != control]]
 
     # Set cell_number for sampling in scatter/combo plots
     cell_number = 3000
-    return cell_number, condition_col, conditions, data
+    mo.md(f"**{condition_col}:** {conditions} (control: **{control}**)")
+    return cell_number, condition_col, conditions, control, data
 
 
 @app.cell
@@ -307,12 +324,12 @@ def _(mo):
 
 
 @app.cell
-def _(PlotType, condition_col, conditions, count_plot, data, mo):
+def _(PlotType, condition_col, conditions, control, count_plot, data, mo):
     _figs = []
     for _cell_line in data["cell_line"].unique():
         _fig, _ax = count_plot(
             df=data,
-            norm_control=conditions[0],  # Set to your control condition
+            norm_control=control,
             conditions=conditions,
             condition_col=condition_col,
             selector_col="cell_line",
