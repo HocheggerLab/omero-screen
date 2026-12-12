@@ -85,13 +85,22 @@ tables by hand.
 Work goes from an issue to a branch to a pull request (`Closes #N`), and is
 squash-merged once CI is green. Use conventional commits (`uv run cz commit`).
 After the merge, the release workflow bumps the version, tags it and updates the
-changelog. With squash merges, the **PR title** decides the release:
+changelog. With squash merges, the **squash commit's subject** decides the
+release, and that is normally the PR title:
 
 | PR title type | Release |
 |---|---|
 | `fix(<scope>): …` | patch |
 | `feat(<scope>): …` | minor |
 | `docs`, `ci`, `chore`, `dev` | none |
+
+A PR with a single commit is the exception: GitHub offers that commit's message
+(often `dev(…): …`) as the subject, and then no release is made. Check the
+subject in the merge dialog, or merge from the command line with it set:
+
+```bash
+gh pr merge 123 --squash --subject "fix(core): what the PR does (#123)"
+```
 
 Don't run `cz bump` or create version tags by hand.
 
@@ -102,6 +111,20 @@ Don't run `cz bump` or create version tags by hand.
 | `main` | larger, tested updates from `develop`; urgent fixes | stable `omero-screen-vX.Y.Z`, automatically after each merge |
 | `develop` | feature branches, squash-merged like PRs to main | beta `omero-screen-vX.Y.ZbN`, when you run the **Beta release** workflow |
 
+What goes where:
+
+- **`main` is the published pipeline.** It takes bug fixes, docs, and
+  occasional, tested promotions from `develop`; new architecture never goes
+  there directly.
+- **Everything new goes to `develop` first** and is used on the beta channel
+  until it has proved itself. The GitHub milestones **stable** and **beta**
+  show which issue is headed where.
+- **Both branches are protected:** changes come in by PR with green CI
+  (`quality (3.12)` and `quality (3.14)`), and they cannot be force-pushed or
+  deleted. `main` accepts squash merges only; `develop` accepts squash merges
+  (feature PRs) and merge commits (bringing `main` in). The release workflows'
+  deploy key bypasses this to push their version bumps and tags.
+
 - **New features** branch from `develop` and open their PR against it.
 - **Cut a beta** once CI on `develop` is green: Actions → *Beta release* →
   Run workflow (branch `develop`). The increment comes from the PR titles
@@ -109,6 +132,17 @@ Don't run `cz bump` or create version tags by hand.
   `omero-screen self update`; stable installs never see it.
 - **Promote to stable:** PR `develop` → `main`, titled for the release
   (`feat(…): …`). The release workflow turns `0.11.0bN` into `0.11.0`.
-- **Fixes on main** (stable bugs) go to `main` as usual; then merge `main`
-  into `develop`. The version lines and `uv.lock` conflict: keep `develop`'s
-  beta version and run `uv lock`.
+- **Fixes on main** (stable bugs) go to `main` as usual. Then bring `main`
+  into `develop` with a PR from a sync branch, merged as a **merge commit**
+  (not squashed):
+
+  ```bash
+  git switch -c dev/sync-main origin/develop
+  git merge origin/main      # version-line conflicts: keep the higher version
+  uv lock
+  git commit && git push -u origin dev/sync-main
+  gh pr create --base develop --title "chore: merge main into develop"
+  ```
+
+- **For a paper or a reviewer,** cite a stable release; nothing on `develop`
+  changes what they install.
