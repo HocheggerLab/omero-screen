@@ -127,6 +127,7 @@ Set these as environment variables before `sh`, for example
 | `OMERO_SCREEN_BIN` | link the commands here instead of uv's command directory; your `PATH` is then not changed |
 | `OMERO_SCREEN_NO_SETUP=1` | skip `omero-screen setup` and `doctor` at the end |
 | `OMERO_SCREEN_BRANCH` | install a branch instead of a release (for testing changes) |
+| `--beta` (or `OMERO_SCREEN_CHANNEL=beta`) | the [beta channel](#beta): also pre-releases with features still being tested. `--stable` switches back. An update keeps the channel |
 | `--no-training` (or `OMERO_SCREEN_TRAINING=0`) | leave out classifier training (`cellclass` and Weights & Biases), installed by default; e.g. `curl … \| sh -s -- --no-training`. An update keeps the choice |
 | `OMERO_SCREEN_HEADLESS` | `1`: install without the napari GUI; `0`: with it. By default the install is headless on an HPC cluster (SLURM present) or with glibc older than 2.34, and has the GUI elsewhere. An update keeps the choice of the install it replaces |
 | `UV_HTTP_TIMEOUT` | download timeout in seconds; the installer uses 300 unless you set it (uv's own 30 s is too short behind some proxies) |
@@ -191,6 +192,26 @@ trouble; older releases are removed (each takes several GB):
 ```bash
 omero-screen self update --version 0.8.27
 ```
+
+### The beta channel {#beta}
+
+Releases come in two channels:
+
+| Channel | What you get | Version |
+|---|---|---|
+| **stable** (default) | the published, tested pipeline | `0.10.11` |
+| **beta** | new features for the lab and collaborators to try before they become stable | `0.11.0b2` |
+
+Join the beta, or leave it again:
+
+```bash
+omero-screen self update --channel beta     # newest beta (or release, if newer)
+omero-screen self update --channel stable   # back to the newest stable release
+```
+
+An install remembers its channel, so a plain `self update` stays on it.
+Going back to stable from a newer beta installs an older version; your settings
+and data stay. For a paper, use and report a stable version.
 
 ## Uninstall
 

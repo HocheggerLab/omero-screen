@@ -1,0 +1,64 @@
+name: Beta release
+
+# Cut a beta pre-release (omero-screen-vX.Y.ZbN) from develop, by hand:
+# Actions → Beta release → Run workflow (branch: develop). Run it once CI on
+# develop is green. Lab installs on the beta channel (install.sh --beta) pick
+# it up with `omero-screen self update`; the stable channel never sees it.
+#
+# The stable releases stay automatic on main (release.yml). Merging develop
+# into main turns the beta version into its release (0.11.0b2 -> 0.11.0).
+
+on:
+  workflow_dispatch:
+    inputs:
+      increment:
+        description: "Version part to raise (auto: from the commit messages)"
+        type: choice
+        options: [auto, PATCH, MINOR, MAJOR]
+        default: auto
+
+permissions:
+  contents: write
+
+jobs:
+  beta:
+    if: ${{ github.ref == 'refs/heads/develop' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout develop
+        uses: actions/checkout@v3
+        with:
+          fetch-depth: 0
+          # Same deploy key as release.yml, so the bump commit and tag are
+          # pushed past any branch protection on develop.
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+
+      - name: Configure Git
+        run: |
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.12'
+
+      - name: Install commitizen
+        run: pip install commitizen
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      # `uv lock` runs as commitizen's pre_bump_hook, as in release.yml.
+      - name: Bump to the next beta
+        env:
+          INCREMENT: ${{ inputs.increment }}
+        run: |
+          if [ "$INCREMENT" = auto ]; then
+            cz bump --prerelease beta --yes
+          else
+            cz bump --prerelease beta --increment "$INCREMENT" --yes
+          fi
+
+      - name: Push changes
+        run: git push --follow-tags

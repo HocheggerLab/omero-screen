@@ -1,5 +1,6 @@
 """``omero-screen setup | doctor | config show``."""
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -39,17 +40,23 @@ def test_setup_writes_a_password_file_not_the_keychain(
     assert settings.get_password("ab123", "ome2.hpc.sussex.ac.uk") == "s3cret"
 
 
-def test_setup_with_a_password_file(
-    runner: CliRunner, tmp_path: Path
-) -> None:
+def test_setup_with_a_password_file(runner: CliRunner, tmp_path: Path) -> None:
     pw = tmp_path / "pw"
     pw.write_text("s3cret")
     pw.chmod(0o600)
     result = runner.invoke(
         setup_cli.cli,
         [
-            "setup", "--site", "none", "--host", "omero.lab.org",
-            "--username", "ab123", "--password-file", str(pw), "--no-verify",
+            "setup",
+            "--site",
+            "none",
+            "--host",
+            "omero.lab.org",
+            "--username",
+            "ab123",
+            "--password-file",
+            str(pw),
+            "--no-verify",
         ],
     )
     assert result.exit_code == 0, result.output
@@ -87,7 +94,8 @@ def _site_with_models(tmp_path: Path, files: dict[str, bytes]) -> Path:
     for name, data in files.items():
         (store / name).write_bytes(data)
     sums = "\n".join(
-        f'{name} = "{hashlib.sha256(data).hexdigest()}"' for name, data in files.items()
+        f'{name} = "{hashlib.sha256(data).hexdigest()}"'
+        for name, data in files.items()
     )
     site = tmp_path / "site.toml"
     site.write_text(
@@ -212,11 +220,82 @@ def test_self_update_check_reports_a_newer_release(
     found = install.Install(home=tmp_path, bin_dir=tmp_path)
     monkeypatch.setattr(setup_cli.install, "find", lambda: found)
     monkeypatch.setattr(
-        setup_cli.install, "latest_version", lambda **_: "99.0.0"
+        setup_cli.install, "latest_version", lambda *a, **k: "99.0.0"
     )
     result = runner.invoke(setup_cli.cli, ["self", "update", "--check"])
     assert result.exit_code == 0, result.output
     assert "Update available: 99.0.0" in result.output
+
+
+def _fake_update(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, channel: str
+) -> list[dict[str, str]]:
+    """An install on ``channel`` at 0.11.0b1; records the installer's env."""
+    from omero_screen import install
+
+    found = install.Install(home=tmp_path, bin_dir=tmp_path, channel=channel)
+    monkeypatch.setattr(setup_cli.install, "find", lambda: found)
+    monkeypatch.setattr("importlib.metadata.version", lambda _name: "0.11.0b1")
+    latest = {"stable": "0.10.11", "beta": "0.11.0b2"}
+    monkeypatch.setattr(
+        setup_cli.install,
+        "latest_version",
+        lambda channel="stable", **_: latest[channel],
+    )
+    monkeypatch.setattr(
+        setup_cli.install, "download_installer", lambda dest: dest
+    )
+    runs: list[dict[str, str]] = []
+
+    def fake_run(args: list[str], env: dict[str, str], check: bool):
+        runs.append(env)
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    return runs
+
+
+def test_self_update_stays_on_the_beta_channel(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = _fake_update(monkeypatch, tmp_path, "beta")
+    result = runner.invoke(setup_cli.cli, ["self", "update"])
+    assert result.exit_code == 0, result.output
+    assert runs[0]["OMERO_SCREEN_VERSION"] == "omero-screen-v0.11.0b2"
+    assert runs[0]["OMERO_SCREEN_CHANNEL"] == "beta"
+
+
+def test_switching_to_stable_from_a_newer_beta_is_a_rollback(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = _fake_update(monkeypatch, tmp_path, "beta")
+    result = runner.invoke(
+        setup_cli.cli, ["self", "update", "--channel", "stable"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "rollback" in result.output
+    assert runs[0]["OMERO_SCREEN_VERSION"] == "omero-screen-v0.10.11"
+    assert runs[0]["OMERO_SCREEN_CHANNEL"] == "stable"
+
+
+def test_a_stable_install_ahead_of_stable_is_up_to_date(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = _fake_update(monkeypatch, tmp_path, "stable")
+    result = runner.invoke(setup_cli.cli, ["self", "update"])
+    assert result.exit_code == 0, result.output
+    assert "Up to date" in result.output and not runs
+
+
+def test_pinning_a_beta_version_joins_the_beta_channel(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs = _fake_update(monkeypatch, tmp_path, "stable")
+    result = runner.invoke(
+        setup_cli.cli, ["self", "update", "--version", "0.11.0b2"]
+    )
+    assert result.exit_code == 0, result.output
+    assert runs[0]["OMERO_SCREEN_CHANNEL"] == "beta"
 
 
 def test_self_uninstall_asks_first(
@@ -264,7 +343,7 @@ def test_setup_keeps_settings_it_does_not_ask_about(
         'site = "sussex"\n[omero]\nusername = "old"\ngroup = "lab"\n'
         '[paths]\ncache = "/work/cache"\n'
         '[segmentation]\nmodel_set = "hocheggerlab"\n'
-        '[stitching.calibrations.10x]\noverlap_x = 8\n'
+        "[stitching.calibrations.10x]\noverlap_x = 8\n"
     )
     result = runner.invoke(
         setup_cli.cli,

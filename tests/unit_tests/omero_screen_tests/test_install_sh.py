@@ -264,14 +264,19 @@ def test_compiling_is_announced_as_its_own_step(fake: Path) -> None:
     assert "--compile-bytecode" not in syncs[0]
     assert "--compile-bytecode" in syncs[1]
     # Both syncs select the same groups, so the second removes nothing.
-    assert syncs[0].split(" UV_")[0] + " --compile-bytecode" == syncs[1].split(" UV_")[0]
+    assert (
+        syncs[0].split(" UV_")[0] + " --compile-bytecode"
+        == syncs[1].split(" UV_")[0]
+    )
     assert "Compiling Python files" in result.stdout
 
 
 def test_training_is_installed_by_default(fake: Path) -> None:
     assert _run(fake).returncode == 0
     assert "--group training" in _sync_args(fake)
-    assert "INSTALLED_TRAINING='1'" in (_home(fake) / "install.env").read_text()
+    assert (
+        "INSTALLED_TRAINING='1'" in (_home(fake) / "install.env").read_text()
+    )
 
 
 def test_no_training_leaves_it_out_and_updates_keep_that(fake: Path) -> None:
@@ -279,7 +284,9 @@ def test_no_training_leaves_it_out_and_updates_keep_that(fake: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "--group training" not in _sync_args(fake)
     assert "Without classifier training" in result.stdout
-    assert "INSTALLED_TRAINING='0'" in (_home(fake) / "install.env").read_text()
+    assert (
+        "INSTALLED_TRAINING='0'" in (_home(fake) / "install.env").read_text()
+    )
     assert _run(fake, OMERO_SCREEN_VERSION="0.8.11").returncode == 0
     assert "--group training" not in _sync_args(fake)
 
@@ -294,3 +301,65 @@ def test_a_bad_training_value_is_refused(fake: Path) -> None:
     result = _run(fake, OMERO_SCREEN_TRAINING="yes")
     assert result.returncode != 0
     assert "must be 0 or 1" in result.stderr
+
+
+def _with_betas(fake: Path, *tags: str) -> None:
+    """Add tags to the fake GitHub (and a release tarball for each)."""
+    names = [t["name"] for t in json.loads((fake / "tags.json").read_text())]
+    names += tags
+    (fake / "tags.json").write_text(json.dumps([{"name": t} for t in names]))
+    for tag in tags:
+        _release(fake, tag)
+
+
+def test_the_stable_channel_never_installs_a_beta(fake: Path) -> None:
+    _with_betas(fake, "omero-screen-v0.9.0b1", "omero-screen-v0.9.0b2")
+    result = _run(fake)
+    assert result.returncode == 0, result.stderr
+    home = _home(fake)
+    assert os.readlink(home / "current") == str(home / "omero-screen-v0.8.11")
+    assert "INSTALLED_CHANNEL='stable'" in (home / "install.env").read_text()
+
+
+def test_beta_installs_the_newest_pre_release(fake: Path) -> None:
+    _with_betas(
+        fake,
+        "omero-screen-v0.9.0b2",
+        "omero-screen-v0.9.0b10",
+        "cellview-v9.9.9",
+    )
+    result = _run(fake, "--beta")
+    assert result.returncode == 0, result.stderr
+    home = _home(fake)
+    assert os.readlink(home / "current") == str(
+        home / "omero-screen-v0.9.0b10"
+    )
+    assert "INSTALLED_CHANNEL='beta'" in (home / "install.env").read_text()
+
+
+def test_beta_takes_the_release_over_its_own_pre_releases(fake: Path) -> None:
+    _with_betas(fake, "omero-screen-v0.9.0b3", "omero-screen-v0.9.0")
+    result = _run(fake, OMERO_SCREEN_CHANNEL="beta")
+    assert result.returncode == 0, result.stderr
+    home = _home(fake)
+    assert os.readlink(home / "current") == str(home / "omero-screen-v0.9.0")
+
+
+def test_an_update_keeps_the_channel_and_stable_switches_back(
+    fake: Path,
+) -> None:
+    _with_betas(fake, "omero-screen-v0.9.0b1")
+    assert _run(fake, "--beta").returncode == 0
+    home = _home(fake)
+    assert _run(fake).returncode == 0
+    assert os.readlink(home / "current") == str(home / "omero-screen-v0.9.0b1")
+    result = _run(fake, "--stable")
+    assert result.returncode == 0, result.stderr
+    assert os.readlink(home / "current") == str(home / "omero-screen-v0.8.11")
+    assert "INSTALLED_CHANNEL='stable'" in (home / "install.env").read_text()
+
+
+def test_a_bad_channel_is_refused(fake: Path) -> None:
+    result = _run(fake, OMERO_SCREEN_CHANNEL="nightly")
+    assert result.returncode != 0
+    assert "stable or beta" in result.stderr
