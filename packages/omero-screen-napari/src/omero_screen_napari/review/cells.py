@@ -116,6 +116,11 @@ class CellSource:
             self._wells.pop(well, None)
             self._generation[well] = self._generation.get(well, 0) + 1
 
+    def generation(self, well: str) -> int:
+        """How often ``well`` was invalidated: changes whenever the edit log does."""
+        with self._lock:
+            return self._generation.get(well, 0)
+
     @property
     def patch_dir(self) -> Path | None:
         """Where reviewer-made nucleus masks are stored (beside the edit log)."""
