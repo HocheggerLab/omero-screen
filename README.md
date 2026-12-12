@@ -43,8 +43,17 @@ cellview import plate 1234          # pull the measurements into a local databas
 
 ## Install
 
-Requires **Python 3.12, 3.13 or 3.14** and [uv](https://docs.astral.sh/uv/). Not tested on
-Windows.
+For users (macOS and Linux; Windows via WSL2):
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/HocheggerLab/omero-screen/main/install.sh | sh
+```
+
+That is the **stable** channel. Lab members and collaborators who want to try
+new features before they are stable can join the **beta** channel with
+`omero-screen self update --channel beta` (and leave it with `--channel stable`).
+
+For development, with **Python 3.12, 3.13 or 3.14** and [uv](https://docs.astral.sh/uv/):
 
 ```bash
 git clone https://github.com/HocheggerLab/omero-screen.git
