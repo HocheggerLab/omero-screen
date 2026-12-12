@@ -62,7 +62,8 @@ from omero_screen_napari.zarr_cache import (
     build_plate_zarr,
     is_stitched_plate,
     load_plate_to_viewer,
-    plate_zarr_path,
+    plate_zarr_exists,
+    remote_root,
     resolve_target_wells,
 )
 from omero_screen_napari.zarr_cache.palette import is_brightfield
@@ -600,7 +601,7 @@ def welldata_widget(
         # Zarr cache overrides the per-field diskcache when present.
         # Data is already stitched on disk so we hand zarr arrays to
         # napari directly — no background worker, lazy chunk loads.
-        if plate_zarr_path(plate_num).exists():
+        if plate_zarr_exists(plate_num):
             logger.info(
                 f"Loading plate {plate_num:d} from zarr cache (wells={well_pos_list})"
             )
@@ -784,7 +785,7 @@ def _cache_status_tag(plate_id: int) -> str:
     backend rather than every store that happens to exist. Falls back
     to ``"disk"`` when only the legacy per-field cache is present.
     """
-    if plate_zarr_path(plate_id).exists():
+    if plate_zarr_exists(plate_id):
         return "zarr"
     if is_plate_cached(plate_id):
         return "disk"
@@ -827,6 +828,15 @@ def start_zarr_build_worker(
     build falls back to this plate alone rather than failing.
     """
     global _active_lock, _active_cache_plate_id, _active_cache_stop_flag
+
+    if (remote := remote_root()) is not None:
+        # The cache is read from another machine (OMERO_SCREEN_ZARR_REMOTE):
+        # building here would fill this disk with a store napari never reads.
+        notifications.show_info(
+            f"The zarr cache is read from {remote}. Build plate {plate_id:d} "
+            f"there: omero-screen-images cache build {plate_id:d}"
+        )
+        return
 
     with _active_lock:
         if not _active_cache_stop_flag.is_set():

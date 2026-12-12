@@ -18,14 +18,15 @@ from collections import OrderedDict
 from typing import TYPE_CHECKING, Self
 
 import zarr
-from zarr.storage import LocalStore, WrapperStore
+from zarr.abc.store import Store
+from zarr.storage import FsspecStore, LocalStore, WrapperStore
 
 if TYPE_CHECKING:
     from zarr.abc.store import ByteRequest
     from zarr.core.buffer import Buffer, BufferPrototype
 
 
-class LRUCacheStore(WrapperStore[LocalStore]):  # type: ignore[misc]
+class LRUCacheStore(WrapperStore[Store]):  # type: ignore[misc]
     """Read-through LRU cache of store values, bounded by total bytes.
 
     zarr 3 drives stores from its own event-loop thread while napari and
@@ -36,7 +37,7 @@ class LRUCacheStore(WrapperStore[LocalStore]):  # type: ignore[misc]
         max_size: Upper bound on the summed size of cached values, in bytes.
     """
 
-    def __init__(self, store: LocalStore, max_size: int = 256 * 2**20) -> None:
+    def __init__(self, store: Store, max_size: int = 256 * 2**20) -> None:
         super().__init__(store)
         self.max_size = max_size
         self._values: OrderedDict[str, Buffer] = OrderedDict()
@@ -45,7 +46,7 @@ class LRUCacheStore(WrapperStore[LocalStore]):  # type: ignore[misc]
         self.hits = 0
         self.misses = 0
 
-    def _with_store(self, store: LocalStore) -> Self:
+    def _with_store(self, store: Store) -> Self:
         return type(self)(store, max_size=self.max_size)
 
     async def get(
@@ -92,15 +93,33 @@ class LRUCacheStore(WrapperStore[LocalStore]):  # type: ignore[misc]
         )
 
 
+def read_only_store(location: str) -> Store:
+    """A read-only store for a filesystem path or an http(s) URL.
+
+    A URL is read through fsspec's HTTP filesystem: zarr fetches each
+    metadata document and chunk by key, so a static file server (such as
+    ``tailscale serve``) is enough on the other side.
+    """
+    if "://" in location:
+        return FsspecStore.from_url(location, read_only=True)
+    return LocalStore(location, read_only=True)
+
+
+def open_group_at(location: str) -> zarr.Group:
+    """Open the zarr group at a path or URL read-only, without a cache."""
+    return zarr.open_group(store=read_only_store(location), mode="r")
+
+
 def open_cached_group(path: str, max_size: int) -> zarr.Group:
     """Open a zarr group read-only behind a bounded LRU value cache.
 
     Args:
-        path: Filesystem path of the group (e.g. a ``plate_<id>.zarr`` root).
+        path: Filesystem path or http(s) URL of the group (e.g. a
+            ``plate_<id>.zarr`` root).
         max_size: Cache bound in bytes.
 
     Returns:
         The opened group; all arrays reached through it share the cache.
     """
-    store = LRUCacheStore(LocalStore(path, read_only=True), max_size=max_size)
+    store = LRUCacheStore(read_only_store(path), max_size=max_size)
     return zarr.open_group(store=store, mode="r")

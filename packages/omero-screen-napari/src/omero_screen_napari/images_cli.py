@@ -10,6 +10,9 @@ reproducibly:
 - ``well`` — whole-well overviews: a stitched multichannel composite with a
   caption and scale bar, the whole well or zoomed in 2x steps, with the same
   display limits for every well of one call.
+- ``cache build`` / ``cache list`` — build the napari zarr cache of a plate
+  without napari (on the machine that holds the cache, which napari can then
+  read remotely via ``OMERO_SCREEN_ZARR_REMOTE``), and list what is cached.
 
 Every run writes a JSON manifest next to the images recording the settings,
 seed, display limits and per-well outcome; ``--json`` also prints it.
@@ -1567,6 +1570,98 @@ def correct(
     path = out or correction_dir(plate_id) / "final_data_corrected.csv"
     df.to_csv(path, index=False)
     click.echo(f"{len(df):,} rows -> {path}")
+
+
+@cli.group()
+def cache() -> None:
+    """Build and list the napari zarr cache (no viewer needed)."""
+
+
+@cache.command("build")
+@click.argument("plate_id", type=int)
+@click.option(
+    "--well",
+    "wells",
+    multiple=True,
+    help="Build only this well (repeatable). Default: every non-empty well.",
+)
+@click.option(
+    "--workers",
+    type=int,
+    default=3,
+    show_default=True,
+    help="Parallel OMERO downloads.",
+)
+def cache_build(plate_id: int, wells: tuple[str, ...], workers: int) -> None:
+    """Build (or extend) the zarr cache of PLATE_ID on this machine.
+
+    Wells already cached are skipped. Serve the cache root read-only (e.g.
+    ``tailscale serve``) and set OMERO_SCREEN_ZARR_REMOTE on the napari
+    machine to view it there without copying it.
+    """
+    from omero_screen_napari.omero_data import OmeroConnection
+    from omero_screen_napari.zarr_cache import plate_zarr_path
+    from omero_screen_napari.zarr_cache.builder import (
+        RemoteCacheError,
+        build_plate_zarr,
+        resolve_target_wells,
+    )
+
+    connection = OmeroConnection()
+    try:
+        targets = resolve_target_wells(
+            plate_id, connection, wells=list(wells) or None
+        )
+        if not targets:
+            click.echo(
+                f"Plate {plate_id}: nothing to build (all cached or empty)."
+            )
+            return
+        click.echo(f"Plate {plate_id}: building {len(targets)} well(s)")
+        for built, well_id in enumerate(
+            build_plate_zarr(
+                plate_id,
+                connection.get_conn(),
+                wells=targets,
+                omero_conn=connection,
+                max_workers=workers,
+            ),
+            start=1,
+        ):
+            click.echo(f"  {well_id} ({built}/{len(targets)})")
+    except RemoteCacheError as err:
+        raise click.ClickException(str(err)) from err
+    click.echo(f"Done: {plate_zarr_path(plate_id)}")
+
+
+@cache.command("list")
+@click.option(
+    "--json", "as_json", is_flag=True, help="Print the list as JSON."
+)
+def cache_list(as_json: bool) -> None:
+    """List the cached plates and their wells (remote ones when configured)."""
+    from omero_screen_napari.zarr_cache import (
+        cached_wells,
+        list_plates,
+        remote_root,
+    )
+
+    rows: list[dict[str, Any]] = [
+        {
+            "plate_id": e.plate_id,
+            "wells": cached_wells(e.plate_id),
+            "last_accessed": e.last_accessed,
+        }
+        for e in list_plates()
+    ]
+    if as_json:
+        click.echo(json.dumps(rows, indent=2))
+        return
+    click.echo(f"Zarr cache: {remote_root() or 'local'}")
+    for row in rows:
+        click.echo(
+            f"  plate {row['plate_id']}: {', '.join(row['wells']) or '-'}"
+        )
 
 
 def main() -> None:
