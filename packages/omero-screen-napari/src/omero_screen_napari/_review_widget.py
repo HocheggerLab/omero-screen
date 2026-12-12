@@ -186,6 +186,12 @@ class TrackReviewWidget(QWidget):
         self._seeds: list[tuple[int, int]] = []
         self._staged: dict[str, Any] | None = None
         self._queue_pos = -1  # last queue row visited, for ◀ / ▶
+        # The automatic outcome recomputed on the curated track (#117) and
+        # what the outcome box was last pre-filled with: a different value
+        # there is the reviewer's choice and is never overwritten.
+        self._auto: Any = None
+        self._prefilled = ""
+        self._outcome_gen = 0
 
         self.settings = QSettings("omero-screen", "track-review")
         self.watcher = QFileSystemWatcher(self)
@@ -657,7 +663,8 @@ class TrackReviewWidget(QWidget):
         self._disarm()
         self._clear_staged()
         self.note.clear()
-        self.outcome.setCurrentText(item.outcome)
+        self._auto = None
+        self._prefill_outcome(item.outcome, force=True)
         t = item.frame if frame is None else frame
         self._outline_centre = t  # trace the outline outwards from here
         self._redraw()
@@ -688,6 +695,52 @@ class TrackReviewWidget(QWidget):
         self._refresh_log()
         self._update_isolation()
         self._sync_track_view()
+        self._recompute_outcome()
+
+    def _prefill_outcome(self, outcome: str, force: bool = False) -> None:
+        """Pre-fill the outcome box, unless the reviewer has changed it."""
+        if not force and self.outcome.currentText() != self._prefilled:
+            return
+        self.outcome.setCurrentText(outcome)
+        self._prefilled = self.outcome.currentText()
+
+    def _recompute_outcome(self) -> None:
+        """Recompute the automatic outcome on the curated track, off the GUI thread.
+
+        The queue's outcome predates every edit (#117); following the well
+        again takes ~2 s, so a worker does it and a newer request (another
+        cell, another edit) supersedes an older one.
+        """
+        if self.session is None or self.current is None:
+            return
+        self._outcome_gen += 1
+        gen, item_id = self._outcome_gen, self.current.id
+        session = self.session
+
+        def compute() -> Any:
+            return session.automatic_outcome(item_id)
+
+        worker = create_worker(compute)
+        worker.returned.connect(partial(self._on_outcome, gen, item_id))
+        worker.errored.connect(
+            lambda err: logger.warning(
+                f"Track review {item_id}: automatic outcome not recomputed: {err}"
+            )
+        )
+        worker.start()
+
+    def _on_outcome(self, gen: int, item_id: str, result: Any) -> None:
+        """Show a recomputed outcome if it is still for the cell on screen."""
+        if (
+            gen != self._outcome_gen
+            or self.current is None
+            or self.current.id != item_id
+        ):
+            return
+        self._auto = result
+        if result is not None:
+            self._prefill_outcome(result.outcome)
+        self._show_details()
 
     def _points(self) -> list[tuple[int, float, float, int]]:
         if self.path_df is not None and len(self.path_df):
@@ -938,7 +991,8 @@ class TrackReviewWidget(QWidget):
             span += f"{int(self.path_df.gap.sum())} without mask, "
         where = "" if it.id in self._ids() else " · <i>not in the queue</i>"
         self.details.setText(
-            f"<b>{it.id}</b>{where} — {it.reason or '–'} · automatic: {it.outcome or '–'}<br>"
+            f"<b>{it.id}</b>{where} — {it.reason or '–'} · "
+            f"automatic: {automatic_text(it.outcome, self._auto)}<br>"
             f"{span}breaks at: {breaks}<br><i>{it.question}</i>"
         )
 
@@ -2072,6 +2126,22 @@ def _row(widgets: list[Any]) -> QHBoxLayout:
     for w in widgets:
         h.addWidget(w)
     return h
+
+
+def automatic_text(queued: str, recomputed: Any) -> str:
+    """The automatic outcome for the details line.
+
+    Args:
+        queued: The outcome in ``queue.json``, computed before any edit.
+        recomputed: The outcome on the curated track now
+            (:meth:`ReviewSession.automatic_outcome`), or ``None`` if not
+            (yet) known.
+    """
+    if recomputed is None or recomputed.outcome == queued:
+        return queued or "–"
+    return (
+        f"{recomputed.outcome} (queue: {queued or '–'}, updated after edits)"
+    )
 
 
 def _verdict_text(decision: Any) -> str:
