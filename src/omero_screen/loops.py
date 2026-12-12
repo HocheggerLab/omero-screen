@@ -1696,6 +1696,20 @@ def _well_qc_title(well_pos: str, well_df: pd.DataFrame) -> str:
     return f"{well_pos}{suffix}"
 
 
+#: Plate attachments written by ``_save_results``; a re-run replaces exactly these.
+PLATE_RESULT_FILES = frozenset(
+    {
+        "final_data.csv",
+        "final_data_cc.csv",
+        "quality_ctr.csv",
+        "quality_ctr.png",
+    }
+)
+#: Inference galleries are ``inference_<category>.png``; the categories can
+#: change between runs, so stale galleries are removed by prefix.
+INFERENCE_GALLERY_PREFIX = "inference_"
+
+
 def _save_results(
     conn: BlitzGateway,
     df_final: pd.DataFrame,
@@ -1717,8 +1731,19 @@ def _save_results(
     # Note: Retrieve a new (updated) plate object after all steps that modify the plate
 
     logger.info("Removing previous results from OMERO")
-    # delete pre-existing data
-    delete_file_attachment(conn, conn.getObject("Plate", metadata.plate_id))
+    # Delete only the files this run replaces. Other attachments on the plate
+    # (4i alignment / aggregation tables, files attached by hand) must survive.
+    delete_file_attachment(
+        conn,
+        conn.getObject("Plate", metadata.plate_id),
+        names=PLATE_RESULT_FILES,
+    )
+    delete_file_attachment(
+        conn,
+        conn.getObject("Plate", metadata.plate_id),
+        starts_with=INFERENCE_GALLERY_PREFIX,
+        ends_with=".png",
+    )
 
     logger.info("Saving results to OMERO")
     # load cell cycle data
@@ -1759,7 +1784,7 @@ def _save_results(
                 conn,
                 fig,
                 conn.getObject("Plate", metadata.plate_id),
-                f"inference_{cat}",
+                f"{INFERENCE_GALLERY_PREFIX}{cat}",
             )
 
 

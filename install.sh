@@ -5,7 +5,11 @@
 #   curl -LsSf https://raw.githubusercontent.com/HocheggerLab/omero-screen/main/install.sh | sh
 #
 # Options (as environment variables):
-#   OMERO_SCREEN_VERSION   release tag (default: the highest omero-screen-v* tag)
+#   OMERO_SCREEN_VERSION   release tag (default: the highest release of the channel)
+#   OMERO_SCREEN_CHANNEL   stable (or --stable): releases from main (default);
+#                          beta (or --beta): also the pre-releases (vX.Y.ZbN)
+#                          with features still being tested. An update keeps
+#                          the channel of the install it replaces.
 #   OMERO_SCREEN_BRANCH    install a branch instead of a release (for testing)
 #   OMERO_SCREEN_HOME      install location (default: ~/.local/share/omero-screen)
 #   OMERO_SCREEN_BIN       where commands are linked (default: uv's tool bin dir)
@@ -45,6 +49,19 @@ COMMANDS="omero-screen omero-screen-export omero-screen-sbatch omero-screen-imag
 say() { printf '%s\n' "==> $*"; }
 die() { printf '%s\n' "error: $*" >&2; exit 1; }
 
+# Release tags on stdin -> "major minor patch rank number tag" for each
+# release of channel $1, for a numeric sort: a release has rank 1, a beta
+# (vX.Y.ZbN) rank 0 and number N. Other tags, and betas on the stable
+# channel, are dropped.
+release_keys() {
+    if [ "$1" = beta ]; then
+        sed -n -e 's/^\(omero-screen-v\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\)\)$/\2 \3 \4 1 0 \1/p' \
+               -e 's/^\(omero-screen-v\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\)b\([0-9]*\)\)$/\2 \3 \4 0 \5 \1/p'
+    else
+        sed -n 's/^\(omero-screen-v\([0-9]*\)\.\([0-9]*\)\.\([0-9]*\)\)$/\2 \3 \4 1 0 \1/p'
+    fi
+}
+
 UNINSTALL=0
 PURGE=0
 for arg in "$@"; do
@@ -52,8 +69,10 @@ for arg in "$@"; do
         --uninstall) UNINSTALL=1 ;;
         --no-training) OMERO_SCREEN_TRAINING=0 ;;
         --local-server) OMERO_SCREEN_LOCAL_SERVER=1 ;;
+        --beta) OMERO_SCREEN_CHANNEL=beta ;;
+        --stable) OMERO_SCREEN_CHANNEL=stable ;;
         --purge) PURGE=1 ;;
-        *) die "unknown option: $arg (options: --no-training, --local-server, --uninstall [--purge])" ;;
+        *) die "unknown option: $arg (options: --no-training, --local-server, --beta, --stable, --uninstall [--purge])" ;;
     esac
 done
 [ "$PURGE" = 0 ] || [ "$UNINSTALL" = 1 ] || die "--purge goes with --uninstall"
@@ -175,6 +194,17 @@ else
     TRAINING=1
 fi
 case "$TRAINING" in 0|1) ;; *) die "OMERO_SCREEN_TRAINING must be 0 or 1" ;; esac
+
+# Release channel: stable unless asked otherwise, or as the existing install had it.
+if [ -n "${OMERO_SCREEN_CHANNEL:-}" ]; then
+    CHANNEL="$OMERO_SCREEN_CHANNEL"
+elif [ -f "$HOME_DIR/install.env" ] && grep -q "^INSTALLED_CHANNEL=" "$HOME_DIR/install.env"; then
+    CHANNEL=$(sed -n "s/^INSTALLED_CHANNEL='\{0,1\}\([a-z]*\)'\{0,1\}$/\1/p" "$HOME_DIR/install.env")
+else
+    CHANNEL=stable
+fi
+case "$CHANNEL" in stable|beta) ;; *) die "OMERO_SCREEN_CHANNEL must be stable or beta" ;; esac
+[ "$CHANNEL" = stable ] || say "Beta channel: pre-releases with features still being tested (--stable switches back)"
 if [ "$HEADLESS" = 1 ]; then
     say "Headless install, without the napari GUI ($HEADLESS_WHY); OMERO_SCREEN_HEADLESS=0 adds it"
     COMMANDS=$(printf '%s\n' $COMMANDS | grep -vx napari | tr '\n' ' ')
@@ -206,12 +236,16 @@ if [ -n "${OMERO_SCREEN_BRANCH:-}" ]; then
 else
     VERSION="${OMERO_SCREEN_VERSION:-}"
     if [ -z "$VERSION" ]; then
-        # Releases are git tags (omero-screen-vX.Y.Z); take the highest version.
+        # Releases are git tags: omero-screen-vX.Y.Z, and on the beta channel
+        # also the pre-releases omero-screen-vX.Y.ZbN. Take the highest; a
+        # pre-release sorts below its release (0.11.0b2 < 0.11.0).
         TAGS=$(curl -fsSL "https://api.github.com/repos/$REPO/tags?per_page=100") \
             || die "could not reach GitHub; check the network (VPN, proxy) and run the installer again"
-        VERSION=$(printf '%s\n' "$TAGS" \
-            | sed -n 's/.*"name": *"\(omero-screen-v[0-9][^"]*\)".*/\1/p' \
-            | sort -t . -k 1,1 -k 2,2n -k 3,3n | tail -n 1)
+        # One tag per line, whatever the JSON layout.
+        VERSION=$(printf '%s\n' "$TAGS" | tr ',{' '\n\n' \
+            | sed -n 's/.*"name": *"\(omero-screen-v[^"]*\)".*/\1/p' \
+            | release_keys "$CHANNEL" | sort -n -k 1,1 -k 2,2 -k 3,3 -k 4,4 -k 5,5 \
+            | tail -n 1 | cut -d ' ' -f 6)
         [ -n "$VERSION" ] || die "could not find the latest release; set OMERO_SCREEN_VERSION"
     fi
     case "$VERSION" in omero-screen-v*) ;; *) VERSION="omero-screen-v$VERSION" ;; esac
@@ -294,6 +328,7 @@ INSTALLED_BIN_DIR='$BIN_DIR'
 INSTALLED_COMMANDS='$COMMANDS'
 INSTALLED_HEADLESS='$HEADLESS'
 INSTALLED_TRAINING='$TRAINING'
+INSTALLED_CHANNEL='$CHANNEL'
 EOF
 say "Installed $VERSION in $TARGET"
 

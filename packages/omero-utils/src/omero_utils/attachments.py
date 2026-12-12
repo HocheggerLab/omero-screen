@@ -11,7 +11,7 @@ Available functions:
 - parse_csv_data(file_ann): Parse CSV data from a file attachment and return a DataFrame.
 - attach_excel(conn, obj, dataframes, filename="metadata.xlsx"): Attach an Excel file with given dataframes to an OMERO object.
 - delete_excel_attachment(conn, obj): Delete Excel file attachments from an OMERO object.
-- delete_file_attachment(conn, obj, ends_with=None): Delete file attachments from an OMERO object, optionally filtered by filename suffix.
+- delete_file_attachment(conn, obj, ends_with=None, *, starts_with=None, names=None): Delete file attachments from an OMERO object, optionally filtered by filename suffix, prefix or exact names.
 - attach_figure(conn, fig, obj, title): Attach a matplotlib figure as a PNG file to an OMERO object.
 - _save_figure(fig, path, tight_layout=True, resolution=300, transparent=False): Save a matplotlib figure to disk with specified options.
 - attach_data(conn, df, obj, title, cols=None): Attach a DataFrame as a CSV file to an OMERO object.
@@ -20,6 +20,7 @@ Available functions:
 
 import os
 import tempfile
+from collections.abc import Collection
 from typing import Optional
 
 import pandas as pd
@@ -167,19 +168,51 @@ def delete_excel_attachment(
     delete_file_attachment(conn, obj, ".xlsx")
 
 
+def _attachment_matches(
+    name: str | None,
+    ends_with: str | None,
+    starts_with: str | None,
+    names: Collection[str] | None,
+) -> bool:
+    """Whether an attachment's file name passes every given filter.
+
+    With no filter at all, every attachment matches.
+    """
+    if ends_with is None and starts_with is None and names is None:
+        return True
+    if name is None:
+        return False
+    if names is not None and name not in names:
+        return False
+    if starts_with is not None and not name.startswith(starts_with):
+        return False
+    return ends_with is None or name.endswith(ends_with)
+
+
 def delete_file_attachment(
     conn: BlitzGateway,
     obj: BlitzObjectWrapper,
     ends_with: str | None = None,
+    *,
+    starts_with: str | None = None,
+    names: Collection[str] | None = None,
 ) -> None:
-    """Delete the file attachment from the object.
+    """Delete file attachments from the object.
+
+    The filters combine: an attachment is deleted only if its file name passes
+    every filter that is given. With no filter, **every** file attachment on the
+    object is deleted, including files written by other tools or users; prefer
+    ``names`` to remove only the files a caller is about to replace.
 
     The object should be refreshed before listing the updated annotations.
 
     Args:
         conn: OMERO gateway connection
         obj: The OMERO object
-        ends_with: Optional suffix to filter attachments to delete
+        ends_with: Optional file-name suffix. Note that a suffix such as
+            ``alignment.csv`` also matches ``sample_alignment.csv``.
+        starts_with: Optional file-name prefix.
+        names: Optional exact file names (case-sensitive).
 
     """
     file_annotations = [
@@ -189,12 +222,9 @@ def delete_file_attachment(
     ]
 
     for ann in file_annotations:
-        delete = True
-        # optionally only delete using a filename suffix
-        if ends_with is not None:
-            name = ann.getFile().getName()
-            delete = name is not None and name.endswith(ends_with)
-        if delete:
+        if _attachment_matches(
+            ann.getFile().getName(), ends_with, starts_with, names
+        ):
             # Get the link first. Deleting an annotation/link can fail if it is
             # owned by another user or left orphaned by an interrupted run (the
             # server raises a delete GraphException). Such a leftover

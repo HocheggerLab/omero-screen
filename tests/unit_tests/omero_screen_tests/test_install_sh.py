@@ -355,3 +355,65 @@ def test_local_server_without_docker_permission_says_join_the_group(
     assert result.returncode != 0
     assert "usermod -aG docker" in result.stderr
     assert not _home(fake).exists()
+
+
+def _with_betas(fake: Path, *tags: str) -> None:
+    """Add tags to the fake GitHub (and a release tarball for each)."""
+    names = [t["name"] for t in json.loads((fake / "tags.json").read_text())]
+    names += tags
+    (fake / "tags.json").write_text(json.dumps([{"name": t} for t in names]))
+    for tag in tags:
+        _release(fake, tag)
+
+
+def test_the_stable_channel_never_installs_a_beta(fake: Path) -> None:
+    _with_betas(fake, "omero-screen-v0.9.0b1", "omero-screen-v0.9.0b2")
+    result = _run(fake)
+    assert result.returncode == 0, result.stderr
+    home = _home(fake)
+    assert os.readlink(home / "current") == str(home / "omero-screen-v0.8.11")
+    assert "INSTALLED_CHANNEL='stable'" in (home / "install.env").read_text()
+
+
+def test_beta_installs_the_newest_pre_release(fake: Path) -> None:
+    _with_betas(
+        fake,
+        "omero-screen-v0.9.0b2",
+        "omero-screen-v0.9.0b10",
+        "cellview-v9.9.9",
+    )
+    result = _run(fake, "--beta")
+    assert result.returncode == 0, result.stderr
+    home = _home(fake)
+    assert os.readlink(home / "current") == str(
+        home / "omero-screen-v0.9.0b10"
+    )
+    assert "INSTALLED_CHANNEL='beta'" in (home / "install.env").read_text()
+
+
+def test_beta_takes_the_release_over_its_own_pre_releases(fake: Path) -> None:
+    _with_betas(fake, "omero-screen-v0.9.0b3", "omero-screen-v0.9.0")
+    result = _run(fake, OMERO_SCREEN_CHANNEL="beta")
+    assert result.returncode == 0, result.stderr
+    home = _home(fake)
+    assert os.readlink(home / "current") == str(home / "omero-screen-v0.9.0")
+
+
+def test_an_update_keeps_the_channel_and_stable_switches_back(
+    fake: Path,
+) -> None:
+    _with_betas(fake, "omero-screen-v0.9.0b1")
+    assert _run(fake, "--beta").returncode == 0
+    home = _home(fake)
+    assert _run(fake).returncode == 0
+    assert os.readlink(home / "current") == str(home / "omero-screen-v0.9.0b1")
+    result = _run(fake, "--stable")
+    assert result.returncode == 0, result.stderr
+    assert os.readlink(home / "current") == str(home / "omero-screen-v0.8.11")
+    assert "INSTALLED_CHANNEL='stable'" in (home / "install.env").read_text()
+
+
+def test_a_bad_channel_is_refused(fake: Path) -> None:
+    result = _run(fake, OMERO_SCREEN_CHANNEL="nightly")
+    assert result.returncode != 0
+    assert "stable or beta" in result.stderr

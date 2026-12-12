@@ -437,21 +437,22 @@ def _check_models() -> Check:
     )
 
 
-def _check_update() -> Check:
+def _check_update(channel: str = "stable") -> Check:
     from importlib.metadata import version
 
     current = version("omero-screen")
+    on = "" if channel == "stable" else f" on the {channel} channel"
     try:
-        latest = install.latest_version(timeout=5)
+        latest = install.latest_version(channel, timeout=5)
     except install.InstallError as err:
         return Check("Updates", True, f"not checked ({err})", required=False)
     newer = install.version_key(latest) > install.version_key(current)
     return Check(
         "Updates",
         not newer,
-        f"{latest} available (installed: {current})"
+        f"{latest} available{on} (installed: {current})"
         if newer
-        else "up to date",
+        else f"up to date{on}",
         "Run: omero-screen self update",
         required=False,
     )
@@ -480,8 +481,8 @@ def doctor(offline: bool, profile: str | None) -> None:
         _check_cache,
         _check_models,
     ]
-    if not offline and install.find() is not None:
-        probes.append(_check_update)
+    if not offline and (found := install.find()) is not None:
+        probes.append(lambda: _check_update(found.channel))
     checks: list[Check] = []
     for probe in probes:
         result = probe()
@@ -1214,11 +1215,19 @@ def _require_install() -> install.Install:
     "older one rolls back.",
 )
 @click.option(
+    "--channel",
+    type=click.Choice(install.CHANNELS),
+    default=None,
+    help="Switch channel: stable (releases) or beta (also pre-releases with "
+    "features still being tested). Default: the install's channel.",
+)
+@click.option(
     "--check", is_flag=True, help="Only report whether an update exists."
 )
-def self_update(version: str | None, check: bool) -> None:
+def self_update(version: str | None, channel: str | None, check: bool) -> None:
     """Install the latest release; settings and data are kept.
 
+    Stays on the install's channel (stable unless installed with --beta).
     The previous release stays on disk for a quick rollback with
     --version; older ones are removed.
     """
@@ -1228,19 +1237,34 @@ def self_update(version: str | None, check: bool) -> None:
 
     found = _require_install()
     current = installed_version("omero-screen")
+    if channel is None:
+        beta_pin = version is not None and install.is_beta(version)
+        channel = "beta" if beta_pin else found.channel
+    switching = channel != found.channel
     if version is None:
         try:
-            latest = install.latest_version()
+            latest = install.latest_version(channel)
         except install.InstallError as err:
             raise click.ClickException(str(err)) from err
         newer = install.version_key(latest) > install.version_key(current)
-        if check or not newer:
+        on = "" if channel == "stable" else f" on the {channel} channel"
+        if check:
             click.echo(
-                f"Update available: {latest} (installed: {current})"
-                if newer
-                else f"Up to date ({current})."
+                f"Update available{on}: {latest} (installed: {current})"
+                if newer or switching
+                else f"Up to date{on} ({current})."
             )
             return
+        if not newer and not switching:
+            click.echo(f"Up to date{on} ({current}).")
+            return
+        if switching:
+            older = install.version_key(latest) < install.version_key(current)
+            click.echo(
+                f"Switching from the {found.channel} to the {channel} "
+                f"channel: {latest}"
+                + (f" (older than {current}: a rollback)" if older else "")
+            )
         version = latest
     elif check:
         raise click.UsageError("--check and --version do not go together.")
@@ -1249,7 +1273,10 @@ def self_update(version: str | None, check: bool) -> None:
             script = install.download_installer(Path(tmp) / "install.sh")
         except install.InstallError as err:
             raise click.ClickException(str(err)) from err
-        env = {**os.environ, **install.installer_env(found, version)}
+        env = {
+            **os.environ,
+            **install.installer_env(found, version, channel),
+        }
         result = subprocess.run(["sh", str(script)], env=env, check=False)
     if result.returncode:
         raise click.ClickException(
