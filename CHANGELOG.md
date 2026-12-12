@@ -1,3 +1,9 @@
+## omero-screen-v0.11.0 (2026-12-12)
+
+### Feat
+
+- **install**: stable and beta release channels (#127)
+
 ## omero-screen-v0.10.11 (2026-12-10)
 
 ### Fix
