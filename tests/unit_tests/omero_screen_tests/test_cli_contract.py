@@ -55,6 +55,7 @@ def test_default_argument_contract(parsed) -> None:
         "stitch": False,
         "delete": False,
         "benchmark": False,
+        "wells": None,
     }
     assert got["env"] == {
         "env": None,
@@ -162,9 +163,7 @@ class TestVariadicInference:
         assert got["env"]["inference"] == ("a.pth", "b.pth")
 
     def test_click_spelling(self, parsed) -> None:
-        got = parsed(
-            ["1234", "--inference", "a.pth", "--inference", "b.pth"]
-        )
+        got = parsed(["1234", "--inference", "a.pth", "--inference", "b.pth"])
         assert got["env"]["inference"] == ("a.pth", "b.pth")
 
     def test_stops_at_the_next_option(self, parsed) -> None:
@@ -308,6 +307,33 @@ def test_help_does_not_import_the_pipeline() -> None:
 
 
 # --------------------------------------------------------------------------
+# --well
+# --------------------------------------------------------------------------
+
+
+class TestWell:
+    """A --well run names wells of exactly one plate."""
+
+    def test_argparse_spelling(self, parsed) -> None:
+        got = parsed(["1234", "--well", "A1", "B12"])
+        assert got["run"]["wells"] == ["A1", "B12"]
+        assert got["run"]["ids"] == [1234]
+
+    def test_click_spelling(self, parsed) -> None:
+        got = parsed(["1234", "--well", "A1", "--well", "B12"])
+        assert got["run"]["wells"] == ["A1", "B12"]
+
+    def test_stops_at_the_next_option(self, parsed) -> None:
+        got = parsed(["1234", "--well", "A1", "--stitch"])
+        assert got["run"]["wells"] == ["A1"]
+        assert got["run"]["stitch"] is True
+
+    def test_several_plates_is_a_usage_error(self, parsed) -> None:
+        got = parsed(["1234", "5678", "--well", "A1"], expect_exit=2)
+        assert "exactly one plate ID" in got["output"]
+
+
+# --------------------------------------------------------------------------
 # --track-correct
 # --------------------------------------------------------------------------
 
@@ -355,3 +381,20 @@ class TestTrackCorrect:
                 log_file=None,
             )
         assert os.environ["OMERO_SCREEN_TRACK_CORRECTION"] == "1"
+
+
+def test_pipeline_errors_exit_one_without_a_second_traceback(
+    monkeypatch,
+) -> None:
+    """An OmeroError has shown its own panel; main() just exits with 1."""
+    from omero_utils.message import OmeroError
+
+    def fail(**_kw):
+        raise OmeroError.__new__(OmeroError)
+
+    monkeypatch.setattr(runner_module.sys, "argv", ["omero-screen", "1"])
+    monkeypatch.setattr(runner_module, "_apply_environment", lambda **kw: None)
+    monkeypatch.setattr(runner_module, "_run", fail)
+    with pytest.raises(SystemExit) as exc:
+        runner_module.main()
+    assert exc.value.code == 1
