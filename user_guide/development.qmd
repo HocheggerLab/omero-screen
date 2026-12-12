@@ -94,3 +94,21 @@ changelog. With squash merges, the **PR title** decides the release:
 | `docs`, `ci`, `chore`, `dev` | none |
 
 Don't run `cz bump` or create version tags by hand.
+
+### Stable and beta
+
+| Branch | Takes | Released as |
+|---|---|---|
+| `main` | larger, tested updates from `develop`; urgent fixes | stable `omero-screen-vX.Y.Z`, automatically after each merge |
+| `develop` | feature branches, squash-merged like PRs to main | beta `omero-screen-vX.Y.ZbN`, when you run the **Beta release** workflow |
+
+- **New features** branch from `develop` and open their PR against it.
+- **Cut a beta** once CI on `develop` is green: Actions → *Beta release* →
+  Run workflow (branch `develop`). The increment comes from the PR titles
+  since the last tag, or set it in the form. Beta users get it with
+  `omero-screen self update`; stable installs never see it.
+- **Promote to stable:** PR `develop` → `main`, titled for the release
+  (`feat(…): …`). The release workflow turns `0.11.0bN` into `0.11.0`.
+- **Fixes on main** (stable bugs) go to `main` as usual; then merge `main`
+  into `develop`. The version lines and `uv.lock` conflict: keep `develop`'s
+  beta version and run `uv lock`.
