@@ -939,7 +939,7 @@ def clean(obj: Context) -> None:
 @click.option(
     "--code",
     is_flag=True,
-    help="Open the notebook folder in VS Code instead of JupyterLab.",
+    help="Open the notebook folder in VS Code instead of marimo/JupyterLab.",
 )
 @click.option(
     "--json",
@@ -959,7 +959,11 @@ def explore(
     code: bool,
     json_output: bool,
 ) -> None:
-    """Launch a Jupyter notebook for interactive data exploration.
+    """Open a notebook for interactive data exploration.
+
+    The default template, cellcycle, is a marimo notebook. Jupyter (.ipynb)
+    templates, such as cellcycle_jupyter, need JupyterLab, which the
+    installer adds with --notebooks.
 
     PLATE_IDS are plate IDs, or a notebook name such as plates_3602_3603
     from which the IDs are extracted.

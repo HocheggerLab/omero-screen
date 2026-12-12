@@ -129,6 +129,7 @@ Set these as environment variables before `sh`, for example
 | `OMERO_SCREEN_BRANCH` | install a branch instead of a release (for testing changes) |
 | `--beta` (or `OMERO_SCREEN_CHANNEL=beta`) | the [beta channel](#beta): also pre-releases with features still being tested. `--stable` switches back. An update keeps the channel |
 | `--no-training` (or `OMERO_SCREEN_TRAINING=0`) | leave out classifier training (`cellclass` and Weights & Biases), installed by default; e.g. `curl … \| sh -s -- --no-training`. An update keeps the choice |
+| `--notebooks` (or `OMERO_SCREEN_NOTEBOOKS=1`) | add JupyterLab, for `cellview explore` with Jupyter (`.ipynb`) templates such as `cellcycle_jupyter`. Not installed by default: the default explore template is a marimo notebook, and marimo is always installed. An update keeps the choice |
 | `OMERO_SCREEN_HEADLESS` | `1`: install without the napari GUI; `0`: with it. By default the install is headless on an HPC cluster (SLURM present) or with glibc older than 2.34, and has the GUI elsewhere. An update keeps the choice of the install it replaces |
 | `UV_HTTP_TIMEOUT` | download timeout in seconds; the installer uses 300 unless you set it (uv's own 30 s is too short behind some proxies) |
 | `UV_COMPILE_BYTECODE_TIMEOUT` | per-file compile timeout in seconds; the installer uses 600 unless you set it (uv's own 60 s is too short on a busy cluster filesystem) |

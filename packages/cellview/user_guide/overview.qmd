@@ -40,8 +40,8 @@ omero-screen-plots / your own notebooks
 * **Edit** project and experiment metadata interactively.
 * **Delete** plate records and all associated measurements safely.
 * **Export** plate data as pandas or polars DataFrames for analysis.
-* **Explore** data interactively by launching a pre-populated Jupyter
-  notebook from customisable templates, with an optional Napari viewer.
+* **Explore** data interactively by launching a pre-populated marimo
+  (or Jupyter) notebook from customisable templates, with an optional Napari viewer.
 * **Templates** — ship your own analysis notebooks and launch them with
   a single command.
 * **Python API** — load data directly into DataFrames from scripts or

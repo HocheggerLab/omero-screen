@@ -30,9 +30,7 @@ dependencies = [
     "duckdb>=1.2.2",
     "cellview",
     "omero-screen-track",
-    "jupyter>=1.1.1",
     "opencv-python>=4.11.0.86",
-    "ipykernel>=6.29.5",
     "omero-screen-plots",
     "polars>=1.31.0",
     "pyarrow>=22.0.0",
@@ -55,7 +53,12 @@ gui = ["omero-screen-napari[qt,agent]"]
 # Classifier training (cellclass with Weights & Biases logging); installed by
 # install.sh unless --no-training. Training usually runs on the GPU cluster,
 # where the install is headless and gets no cellclass through the GUI group.
-training = ["cellclass[wandb]"]
+# nbformat/nbconvert/ipykernel build and execute the training report notebook.
+training = ["cellclass[wandb]", "nbformat>=5.10", "nbconvert>=7.17", "ipykernel>=6.29.5"]
+# JupyterLab for `cellview explore` with Jupyter templates (the built-in
+# cellcycle_jupyter, user .ipynb templates). Not installed by default: explore
+# uses marimo, a base dependency. install.sh --notebooks adds it.
+notebooks = ["cellview[explore]", "ipykernel>=6.29.5"]
 
 [project.scripts]
 omero-screen = "bin.run_omero_screen:main"
@@ -86,9 +89,10 @@ members = [
 ]
 
 [tool.uv]
-# `gui` is a default group so a bare `uv sync` still gives a developer napari,
-# exactly as before. The container opts out with `uv sync --no-default-groups`.
-default-groups = ["dev", "gui"]
+# `gui` and `notebooks` are default groups so a bare `uv sync` still gives a
+# developer napari and JupyterLab, exactly as before. The container and
+# install.sh opt out with `uv sync --no-default-groups`.
+default-groups = ["dev", "gui", "notebooks"]
 # geff (via trackastra) declares `numcodecs<0.16; python_version >
 # "3.10,<=3.11"`. The marker is malformed, so it falls back to a string
 # comparison that is true on every Python >= 3.12, capping numcodecs at
@@ -125,7 +129,12 @@ gui = ["omero-screen-napari[qt,agent]"]
 # Classifier training (cellclass with Weights & Biases logging); installed by
 # install.sh unless --no-training. Training usually runs on the GPU cluster,
 # where the install is headless and gets no cellclass through the GUI group.
-training = ["cellclass[wandb]"]
+# nbformat/nbconvert/ipykernel build and execute the training report notebook.
+training = ["cellclass[wandb]", "nbformat>=5.10", "nbconvert>=7.17", "ipykernel>=6.29.5"]
+# JupyterLab for `cellview explore` with Jupyter templates (the built-in
+# cellcycle_jupyter, user .ipynb templates). Not installed by default: explore
+# uses marimo, a base dependency. install.sh --notebooks adds it.
+notebooks = ["cellview[explore]", "ipykernel>=6.29.5"]
 
 dev = [
     "commitizen>=4.1.0",
