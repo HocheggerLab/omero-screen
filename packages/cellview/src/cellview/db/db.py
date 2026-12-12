@@ -102,6 +102,7 @@ class CellViewDB:
                 self.ensure_templates_table()
                 self.ensure_nucleus_channel_column()
                 self.ensure_stitch_mode_column()
+                self.ensure_dataset_id_column()
 
             return self.conn
         except duckdb.Error as err:
@@ -177,6 +178,30 @@ class CellViewDB:
             )
         except duckdb.Error as err:
             self.logger.warning(f"Could not ensure stitch_mode column: {err}")
+
+    def ensure_dataset_id_column(self) -> None:
+        """Add ``dataset_id`` to ``repeats`` if absent (legacy DBs).
+
+        A repeat comes from an OMERO Plate (``plate_id`` set) or an OMERO
+        Dataset (``dataset_id`` set, ``plate_id`` NULL). Plate and Dataset ids
+        overlap, so they live in separate columns: a query by ``plate_id``
+        never returns a Dataset's repeat. Legacy rows are plates (NULL).
+        Safe to call repeatedly.
+        """
+        conn = self.conn
+        if conn is None:
+            return
+        try:
+            cols = conn.execute("PRAGMA table_info(repeats)").fetchall()
+            if any(row[1] == "dataset_id" for row in cols):
+                return  # already migrated
+            conn.execute("ALTER TABLE repeats ADD COLUMN dataset_id INTEGER")
+            self.logger.info(
+                "Migrated: added dataset_id column to repeats "
+                "(legacy rows are plates)"
+            )
+        except duckdb.Error as err:
+            self.logger.warning(f"Could not ensure dataset_id column: {err}")
 
     def ensure_nucleus_channel_column(self) -> None:
         """Add ``nucleus_channel`` to ``repeats`` if absent (legacy DBs).
@@ -274,7 +299,8 @@ class CellViewDB:
                 channel_3 TEXT,
                 classifier TEXT,
                 nucleus_channel TEXT NOT NULL DEFAULT 'DAPI',
-                stitch_mode BOOLEAN NOT NULL DEFAULT false
+                stitch_mode BOOLEAN NOT NULL DEFAULT false,
+                dataset_id INTEGER
             );
 
             CREATE TABLE conditions (

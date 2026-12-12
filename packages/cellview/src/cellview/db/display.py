@@ -10,19 +10,40 @@ import duckdb
 
 from cellview.utils.ui import Colors, display_table, ui
 
+#: ``repeats`` columns that identify a run: a plate, or an OMERO Dataset.
+RUN_COLUMNS = ("plate_id", "dataset_id")
+
+
+def _run_column(column: str) -> str:
+    """``column`` if it identifies a run, so it can be put into SQL."""
+    if column not in RUN_COLUMNS:
+        raise ValueError(f"Not a run column: {column}")
+    return column
+
+
+def _noun(column: str) -> str:
+    return "dataset" if column == "dataset_id" else "plate"
+
+
+#: A repeat's run as text, for listings: the plate id, or ``ds<id>`` for a
+#: Dataset run (the id spaces overlap).
+RUN_LABEL_SQL = "COALESCE(CAST(r.plate_id AS VARCHAR), 'ds' || CAST(r.dataset_id AS VARCHAR))"
+
 
 def plate_project_query(
-    plate_id: int, conn: duckdb.DuckDBPyConnection
+    plate_id: int, conn: duckdb.DuckDBPyConnection, column: str = "plate_id"
 ) -> None:
-    """Display the project information for a given plate.
+    """Display the project information for a given plate (or Dataset run).
 
     Args:
-        plate_id: The ID of the plate
+        plate_id: The ID of the plate (or the Dataset)
         conn: The database connection
+        column: ``plate_id``, or ``dataset_id`` for a Dataset run
     """
-    query = """
+    column = _run_column(column)
+    query = f"""
   SELECT
-    r.plate_id,
+    r.{column},
     p.project_id,
     p.project_name,
     e.experiment_id,
@@ -42,21 +63,21 @@ def plate_project_query(
   FROM repeats r
   JOIN experiments e ON r.experiment_id = e.experiment_id
   JOIN projects p ON e.project_id = p.project_id
-  WHERE r.plate_id = ?
-    """
+  WHERE r.{column} = ?
+    """  # noqa: S608 - column is one of RUN_COLUMNS
 
     result_proxy = conn.execute(query, [plate_id])
     assert result_proxy.description is not None
     column_names = [desc[0] for desc in result_proxy.description]
     result = result_proxy.fetchone()
     if not result:
-        ui.error(f"No data found for plate ID {plate_id}")
+        ui.error(f"No data found for {_noun(column)} ID {plate_id}")
         return
     rows = list(zip(column_names, result, strict=False))
 
     display_table(
         conn,
-        title="🧪 Plate Summary",
+        title=f"🧪 {_noun(column).capitalize()} Summary",
         rows=rows,
         columns=["Field", "Value"],
         style_columns=[0],  # highlight first column
@@ -64,14 +85,19 @@ def plate_project_query(
     )
 
 
-def conditions_query(plate_id: int, con: duckdb.DuckDBPyConnection) -> None:
-    """Display the conditions for a given plate.
+def conditions_query(
+    plate_id: int, con: duckdb.DuckDBPyConnection, column: str = "plate_id"
+) -> None:
+    """Display the conditions for a given plate (or Dataset run).
 
     Args:
-        plate_id: The ID of the plate
+        plate_id: The ID of the plate (or the Dataset)
         con: The database connection
+        column: ``plate_id``, or ``dataset_id`` for a Dataset run, whose
+            conditions are its groups of images
     """
-    query = """
+    column = _run_column(column)
+    query = f"""
     SELECT
         c.well,
         c.well_id,
@@ -85,9 +111,9 @@ def conditions_query(plate_id: int, con: duckdb.DuckDBPyConnection) -> None:
     FROM repeats r
     JOIN conditions c ON r.repeat_id = c.repeat_id
     LEFT JOIN condition_variables cv ON c.condition_id = cv.condition_id
-    WHERE r.plate_id = ?
+    WHERE r.{column} = ?
     ORDER BY c.well, cv.variable_name
-    """
+    """  # noqa: S608 - column is one of RUN_COLUMNS
 
     rows = con.execute(query, [plate_id]).fetchall()
     assert con.description is not None
@@ -151,11 +177,15 @@ def conditions_query(plate_id: int, con: duckdb.DuckDBPyConnection) -> None:
             )
         )
 
-    columns = ["Well", "Well ID", "Cell Line", "Antibodies", "Variables"]
+    columns = (
+        ["Group", "Group ID", "Cell Line", "Antibodies", "Variables"]
+        if column == "dataset_id"
+        else ["Well", "Well ID", "Cell Line", "Antibodies", "Variables"]
+    )
 
     display_table(
         con,
-        title="🧫 Plate Conditions",
+        title=f"🧫 {_noun(column).capitalize()} Conditions",
         rows=final_rows,
         columns=columns,
         style_columns=[0],
@@ -164,31 +194,36 @@ def conditions_query(plate_id: int, con: duckdb.DuckDBPyConnection) -> None:
 
 
 def measurements_query(
-    plate_id: int, con: duckdb.DuckDBPyConnection, limit: int = 5
+    plate_id: int,
+    con: duckdb.DuckDBPyConnection,
+    limit: int = 5,
+    column: str = "plate_id",
 ) -> None:
-    """Display the measurements for a given plate.
+    """Display the measurements for a given plate (or Dataset run).
 
     Args:
-        plate_id: The ID of the plate
+        plate_id: The ID of the plate (or the Dataset)
         con: The database connection
         limit: The number of measurements to display
+        column: ``plate_id``, or ``dataset_id`` for a Dataset run
     """
-    query = """
+    column = _run_column(column)
+    query = f"""
     SELECT m.*
     FROM repeats r
     JOIN conditions c ON r.repeat_id = c.repeat_id
     JOIN measurements m ON c.condition_id = m.condition_id
-    WHERE r.plate_id = ?
+    WHERE r.{column} = ?
     ORDER BY m.measurement_id
     LIMIT ?
-    """
+    """  # noqa: S608 - column is one of RUN_COLUMNS
 
     rows = con.execute(query, [plate_id, limit]).fetchall()
     assert con.description is not None, "Query did not return any description"
     column_names = [desc[0] for desc in con.description]
 
     if not rows:
-        ui.warning(f"No measurements found for plate ID {plate_id}")
+        ui.warning(f"No measurements found for {_noun(column)} ID {plate_id}")
         return
 
     # Extract measurement IDs for headers
@@ -223,17 +258,18 @@ def measurements_query(
 
 
 def display_plate_summary(
-    plate_id: int, con: duckdb.DuckDBPyConnection
+    plate_id: int, con: duckdb.DuckDBPyConnection, column: str = "plate_id"
 ) -> None:
-    """Display the summary of a given plate.
+    """Display the summary of a given plate (or Dataset run).
 
     Args:
-        plate_id: The ID of the plate
+        plate_id: The ID of the plate (or the Dataset)
         con: The database connection
+        column: ``plate_id``, or ``dataset_id`` for a Dataset run
     """
-    plate_project_query(plate_id, con)
-    conditions_query(plate_id, con)
-    measurements_query(plate_id, con)
+    plate_project_query(plate_id, con, column)
+    conditions_query(plate_id, con, column)
+    measurements_query(plate_id, con, column=column)
 
 
 def display_projects(
@@ -298,16 +334,16 @@ def display_single_project(
     """
     from cellview.explore._registry import experiment_notebook_exists
 
-    query = """
+    query = f"""
     SELECT
         e.experiment_id,
         e.experiment_name,
         e.description,
-        r.plate_id
+        {RUN_LABEL_SQL} AS run_label
     FROM experiments e
     LEFT JOIN repeats r ON e.experiment_id = r.experiment_id
     WHERE e.project_id = ?
-    ORDER BY e.experiment_id, r.plate_id
+    ORDER BY e.experiment_id, r.plate_id, r.dataset_id
     """
     rows = con.execute(query, [project_id]).fetchall()
     if not rows:
@@ -373,12 +409,12 @@ def display_experiment(
     )
 
     # Show experiment summary table (like in project, but for one experiment)
-    summary_query = """
+    summary_query = f"""
     SELECT
         e.experiment_id,
         e.experiment_name,
         e.description,
-        GROUP_CONCAT(DISTINCT r.plate_id ORDER BY r.plate_id) AS plate_ids
+        GROUP_CONCAT(DISTINCT {RUN_LABEL_SQL}) AS plate_ids
     FROM experiments e
     LEFT JOIN repeats r ON e.experiment_id = r.experiment_id
     WHERE e.experiment_id = ?
@@ -423,7 +459,7 @@ def display_experiment(
     repeats_cols_str = ", ".join(f"r.{col}" for col in repeats_columns)
     query = f"""
     SELECT
-        r.plate_id,
+        {RUN_LABEL_SQL} AS plate_id,
         {repeats_cols_str},
         cv.variable_name,
         c.cell_line
@@ -431,7 +467,7 @@ def display_experiment(
     LEFT JOIN conditions c ON r.repeat_id = c.repeat_id
     LEFT JOIN condition_variables cv ON c.condition_id = cv.condition_id
     WHERE r.experiment_id = ?
-    ORDER BY r.plate_id, cv.variable_name
+    ORDER BY r.plate_id, r.dataset_id, cv.variable_name
     """
     rows = con.execute(query, [experiment_id]).fetchall()
     if not rows:
@@ -489,7 +525,12 @@ def display_experiment(
             if info["variable_names"]
             else "-"
         )
-        nb_names = notebooks_for_plate(plate_id)
+        # Notebooks are per plate; a Dataset run (``ds<id>``) has none yet.
+        nb_names = (
+            notebooks_for_plate(int(plate_id))
+            if str(plate_id).isdigit()
+            else []
+        )
         nb_str = ", ".join(nb_names) if nb_names else "-"
 
         display_rows.append(

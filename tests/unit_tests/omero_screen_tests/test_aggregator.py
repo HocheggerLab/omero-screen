@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-import scipy.ndimage
 
 from omero_screen.aggregator import (
     ImageAggregator,

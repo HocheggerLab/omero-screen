@@ -46,6 +46,67 @@ recomputes the measurements. Add `--delete` to discard the stored masks and
 segment from scratch, for example after changing a model or a
 [segmentation profile](#per-channel-segmentation-profiles).
 
+## Screens, datasets and projects
+
+Plate IDs are the default. A flag says what the IDs are instead:
+
+| Command | Runs |
+|---|---|
+| `omero-screen --screen ID…` | every plate of each screen, each plate as its own run |
+| `omero-screen --dataset ID…` | each dataset; its images are the units |
+| `omero-screen --project ID…` | every dataset of each project, each as its own run |
+| `omero-screen --dataset ID --image IMAGE_ID…` | only these images of one dataset |
+
+A plate or dataset in a screen or project that has no metadata (no Excel file
+and no channel annotation) is skipped with a warning.
+
+A **dataset** runs like a plate whose wells are its images. Each image is
+processed on its own: it gets its own conditions, and its rows keep its
+`image_id`. A dataset is one experiment: image all coverslips (or the chambers
+of a slide) and import them into the same dataset. The Excel file is attached
+to the dataset:
+
+- `Sheet1` lists the channels, exactly as for a plate.
+- `Sheet2` locates the images in one of three ways. Each gives every image a
+  `group`, the dataset's counterpart of a well, which CellView uses to group
+  images like the fields of a well:
+  - **By name**, with an `Acquisition` column and an optional `Position`
+    column. An acquisition is the image name without its position:
+    Micro-Manager's `exp_02_1_MMStack_Pos3` is acquisition `exp_02_1`,
+    position 3. `Acquisition` may be any part of the name that occurs in one
+    acquisition only. `Position` takes numbers and ranges (`0-3`, `0,2,5`);
+    left empty, the row covers every position. Each row is one group: a
+    coverslip (one acquisition) or a chamber of a multi-well slide (a range of
+    positions). An optional `Group` column names it (`cs1`); otherwise the
+    label is the row's acquisition and positions. An image matched by two rows,
+    or a row that matches no image, is an error. The sheet does not depend on
+    image ids, so it can be written before the import.
+  - **By id**, with an `Image_ID` column (the OMERO image id), one row per
+    image; an `Image` column with the image name may be added for readability
+    and is ignored. The group is the `Group` cell, or the image itself.
+  - **One row** with neither column applies to every image, as one group.
+
+As for plates, images not listed in `Sheet2` are skipped with a warning, and a
+listed `Image_ID` that is not in the dataset is an error. Every image must have
+the same channels and pixel size. The results go on the dataset, with columns
+`dataset_id`, `image_name` and `group` where a plate has `plate_id`, `well`
+and `well_id`. `--image` re-runs some images and merges their rows into the
+dataset's results, the way `--well` does for a plate. `--inference` works as
+for plates; its galleries go on the dataset.
+
+`--track` tracks each timelapse image of a dataset on its own; it needs no
+`--stitch`, because an image is a single field. The results get the same
+`track_id` and `parent_track_id` columns as a stitched plate. `--stitch` needs
+the wells of a plate and cannot be used on datasets. To try tracking without
+your own data, `scripts/make_tracking_example.py` writes a small synthetic
+timelapse with ground-truth tracks.
+
+A dataset's masks and flatfield image go to an analysis dataset
+`<dataset name>_masks` in a project parallel to your own,
+`<project name>_omero-screen`, so your project keeps only your images. A dataset
+that is in no project, or in several, uses the project `omero-screen datasets`.
+Plates keep their analysis datasets in the `Screens` project.
+
 ## Configuration file
 
 Models, features and segmentation profiles come from a JSON configuration. The

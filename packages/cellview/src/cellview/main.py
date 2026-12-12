@@ -18,6 +18,7 @@ import duckdb
 from cellview.importers import import_data
 from cellview.utils.error_classes import CellViewError, DBError
 from cellview.utils.state import create_cellview_state
+from cellview.utils.ui import ui
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from cellview.cli import Context
@@ -90,6 +91,7 @@ def _state_args(
     *,
     csv: Path | None = None,
     plate_id: int | None = None,
+    dataset_id: int | None = None,
     nucleus_channel: str | None,
     project_id: int | None,
     experiment_id: int | None,
@@ -103,6 +105,7 @@ def _state_args(
     return argparse.Namespace(
         csv=csv,
         plate_id=plate_id,
+        dataset_id=dataset_id,
         nucleus_channel=nucleus_channel,
         project_id=project_id,
         experiment_id=experiment_id,
@@ -167,6 +170,38 @@ def handle_import_plate(
             import_data(ctx.db, create_cellview_state(args_for(pid)))
     else:
         import_data(ctx.db, create_cellview_state(args_for(ids[0])))
+
+
+def handle_import_dataset(
+    ctx: Context,
+    *,
+    ids: list[int],
+    nucleus_channel: str | None,
+    project: int | None,
+    experiment: int | None,
+) -> None:
+    """Import one or more OMERO-Screen Dataset runs by ID.
+
+    Each Dataset becomes one repeat; its well-like groups of images (a
+    coverslip, a chamber of a slide) become the conditions.
+    """
+    project_id, experiment_id = _resolve_import_target(
+        project, experiment, ctx.conn
+    )
+    for dataset_id in ids:
+        if len(ids) > 1:
+            ui.info(f"Importing dataset {dataset_id}...")
+        import_data(
+            ctx.db,
+            create_cellview_state(
+                _state_args(
+                    dataset_id=dataset_id,
+                    nucleus_channel=nucleus_channel,
+                    project_id=project_id,
+                    experiment_id=experiment_id,
+                )
+            ),
+        )
 
 
 def handle_import_screen(

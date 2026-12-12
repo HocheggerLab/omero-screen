@@ -55,6 +55,9 @@ def test_default_argument_contract(parsed) -> None:
         "stitch": False,
         "delete": False,
         "benchmark": False,
+        "wells": None,
+        "id_type": "plate",
+        "images": None,
     }
     assert got["env"] == {
         "env": None,
@@ -162,9 +165,7 @@ class TestVariadicInference:
         assert got["env"]["inference"] == ("a.pth", "b.pth")
 
     def test_click_spelling(self, parsed) -> None:
-        got = parsed(
-            ["1234", "--inference", "a.pth", "--inference", "b.pth"]
-        )
+        got = parsed(["1234", "--inference", "a.pth", "--inference", "b.pth"])
         assert got["env"]["inference"] == ("a.pth", "b.pth")
 
     def test_stops_at_the_next_option(self, parsed) -> None:
@@ -308,6 +309,94 @@ def test_help_does_not_import_the_pipeline() -> None:
 
 
 # --------------------------------------------------------------------------
+# --well
+# --------------------------------------------------------------------------
+
+
+class TestWell:
+    """A --well run names wells of exactly one plate."""
+
+    def test_argparse_spelling(self, parsed) -> None:
+        got = parsed(["1234", "--well", "A1", "B12"])
+        assert got["run"]["wells"] == ["A1", "B12"]
+        assert got["run"]["ids"] == [1234]
+
+    def test_click_spelling(self, parsed) -> None:
+        got = parsed(["1234", "--well", "A1", "--well", "B12"])
+        assert got["run"]["wells"] == ["A1", "B12"]
+
+    def test_stops_at_the_next_option(self, parsed) -> None:
+        got = parsed(["1234", "--well", "A1", "--stitch"])
+        assert got["run"]["wells"] == ["A1"]
+        assert got["run"]["stitch"] is True
+
+    def test_several_plates_is_a_usage_error(self, parsed) -> None:
+        got = parsed(["1234", "5678", "--well", "A1"], expect_exit=2)
+        assert "exactly one plate ID" in got["output"]
+
+
+# --------------------------------------------------------------------------
+# --screen / --dataset / --project / --image
+# --------------------------------------------------------------------------
+
+
+class TestIdTypes:
+    """The IDs are plates by default; one flag makes them another type."""
+
+    @pytest.mark.parametrize("flag", ["--screen", "--dataset", "--project"])
+    def test_flag_sets_the_id_type(self, parsed, flag) -> None:
+        got = parsed([flag, "5", "6"])
+        assert got["run"]["id_type"] == flag.removeprefix("--")
+        assert got["run"]["ids"] == [5, 6]
+
+    def test_the_last_type_flag_wins(self, parsed) -> None:
+        """Click's flag_value options share one destination."""
+        got = parsed(["--screen", "--dataset", "5"])
+        assert got["run"]["id_type"] == "dataset"
+
+    @pytest.mark.parametrize("flag", ["--dataset", "--project"])
+    def test_datasets_refuse_stitch(self, parsed, flag) -> None:
+        got = parsed([flag, "5", "--stitch"], expect_exit=2)
+        assert "cannot be combined with --stitch" in got["output"]
+
+    @pytest.mark.parametrize("flag", ["--dataset", "--project"])
+    def test_datasets_allow_track_without_stitch(self, parsed, flag) -> None:
+        """Each image of a dataset is tracked on its own, unstitched."""
+        got = parsed([flag, "5", "--track"])
+        assert got["env"]["track"] is not None
+        assert got["run"]["stitch"] is False
+
+    def test_screen_allows_stitch(self, parsed) -> None:
+        got = parsed(["--screen", "5", "--stitch"])
+        assert got["run"]["stitch"] is True
+
+    def test_well_needs_a_plate(self, parsed) -> None:
+        got = parsed(["--dataset", "5", "--well", "A1"], expect_exit=2)
+        assert "exactly one plate ID" in got["output"]
+
+
+class TestImage:
+    """An --image run names images of exactly one dataset."""
+
+    def test_argparse_spelling(self, parsed) -> None:
+        got = parsed(["--dataset", "5", "--image", "101", "102"])
+        assert got["run"]["images"] == ["101", "102"]
+        assert got["run"]["ids"] == [5]
+
+    def test_click_spelling(self, parsed) -> None:
+        got = parsed(["--dataset", "5", "--image", "101", "--image", "102"])
+        assert got["run"]["images"] == ["101", "102"]
+
+    def test_needs_dataset(self, parsed) -> None:
+        got = parsed(["5", "--image", "101"], expect_exit=2)
+        assert "--image takes --dataset" in got["output"]
+
+    def test_needs_exactly_one_dataset(self, parsed) -> None:
+        got = parsed(["--dataset", "5", "6", "--image", "101"], expect_exit=2)
+        assert "exactly one dataset ID" in got["output"]
+
+
+# --------------------------------------------------------------------------
 # --track-correct
 # --------------------------------------------------------------------------
 
@@ -355,3 +444,20 @@ class TestTrackCorrect:
                 log_file=None,
             )
         assert os.environ["OMERO_SCREEN_TRACK_CORRECTION"] == "1"
+
+
+def test_pipeline_errors_exit_one_without_a_second_traceback(
+    monkeypatch,
+) -> None:
+    """An OmeroError has shown its own panel; main() just exits with 1."""
+    from omero_utils.message import OmeroError
+
+    def fail(**_kw):
+        raise OmeroError.__new__(OmeroError)
+
+    monkeypatch.setattr(runner_module.sys, "argv", ["omero-screen", "1"])
+    monkeypatch.setattr(runner_module, "_apply_environment", lambda **kw: None)
+    monkeypatch.setattr(runner_module, "_run", fail)
+    with pytest.raises(SystemExit) as exc:
+        runner_module.main()
+    assert exc.value.code == 1

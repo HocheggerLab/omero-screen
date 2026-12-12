@@ -244,6 +244,31 @@ Add `--interactive` to override automatic project/experiment detection:
 cellview import screen 456 --interactive
 ```
 
+### `cellview import dataset <id>...`
+
+OMERO-Screen also analyses OMERO **Datasets** of images, such as the
+coverslips of one experiment or the chambers of a multi-well slide (see the
+pipeline guide). A Dataset run imports like a plate:
+
+```bash
+cellview import dataset 1287 --experiment 3
+```
+
+- The Dataset becomes one **repeat**, like a plate.
+- Each **group** of images (a coverslip, a chamber; the `Group` or
+  `Acquisition` rows of the metadata sheet) becomes a **condition**, like a
+  well. Two coverslips with the same treatment are two conditions with the
+  same values, as two wells are. Results analysed before groups existed get
+  one condition per image.
+- Each measurement keeps its `image_id`.
+
+A Dataset carries no CellView project or experiment, so you choose them
+interactively or with `--project` / `--experiment`. An OMERO Project is only
+a folder of Datasets, not a CellView project. Plate and Dataset ids are kept
+apart: `cellview export 1287 --dataset` and `cellview delete dataset 1287`
+act on Dataset 1287 and never on plate 1287. The export has `dataset_id` and
+`group` where a plate's has `plate_id`, `well` and `well_id`.
+
 ## Editing metadata
 
 You can rename projects and experiments or update their descriptions

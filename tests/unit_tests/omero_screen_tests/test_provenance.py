@@ -1,13 +1,13 @@
 """Provenance record written on each processed plate (#29)."""
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
 
 import pytest
 
 from omero_screen import default_config
-from omero_screen.constants import OmeroScreenNS
+from omero_screen.backends.base import UnitInfo
 from omero_screen.provenance import record_provenance, run_provenance
+from tests.unit_tests.omero_screen_tests.memory_backend import MemoryBackend
 
 
 @pytest.fixture
@@ -35,19 +35,14 @@ def test_record_names_versions_models_and_stitching(metadata, monkeypatch):
     assert "PASSWORD" not in " ".join(record)
 
 
-def test_record_replaces_the_previous_annotation(metadata):
-    """The previous provenance annotation is deleted before the new one is added."""
-    conn = MagicMock()
-    with (
-        patch("omero_utils.map_anns.delete_map_annotations") as delete,
-        patch("omero_utils.map_anns.add_map_annotations") as add,
-    ):
-        record_provenance(conn, 7, {"version omero-screen": "1.0"})
-    plate = conn.getObject.return_value
-    delete.assert_called_once_with(conn, plate, ns=OmeroScreenNS.PROVENANCE)
-    add.assert_called_once_with(
-        conn,
-        plate,
-        {"version omero-screen": "1.0"},
-        ns=OmeroScreenNS.PROVENANCE,
-    )
+def test_record_replaces_the_previous_record(metadata):
+    """A new record replaces the previous one on the plate.
+
+    How the replacement is stored on OMERO (delete, then add the map
+    annotation) is tested in test_omero_backend.py.
+    """
+    store = MemoryBackend([UnitInfo("A1", 1)])
+    store.provenance[None] = {"version omero-screen": "0.9", "old": "x"}
+    record_provenance(store, {"version omero-screen": "1.0"})
+    assert store.read_provenance(None) == {"version omero-screen": "1.0"}
+    assert store.read_provenance(UnitInfo("A1", 1)) == {}

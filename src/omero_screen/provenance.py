@@ -13,16 +13,18 @@ from __future__ import annotations
 
 import os
 import platform
+import re
 import shlex
 import socket
 import sys
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from loguru import logger
 
-from omero_screen.constants import OmeroScreenNS
+from omero_screen.backends.base import Store, Target, UnitInfo
 
 #: Packages whose versions are recorded.
 VERSIONED = ("omero-screen", "cellpose", "torch", "trackastra", "omero-py")
@@ -107,19 +109,70 @@ def run_provenance(
 
 
 def record_provenance(
-    conn: Any, plate_id: int, record: dict[str, str]
+    store: Store,
+    record: dict[str, str],
+    units: Sequence[UnitInfo] | None = None,
 ) -> None:
-    """Replace the plate's provenance annotation with ``record`` and log it."""
-    from omero_utils.map_anns import (
-        add_map_annotations,
-        delete_map_annotations,
-    )
+    """Replace the provenance record with ``record`` and log it.
 
-    plate = conn.getObject("Plate", plate_id)
-    if plate is None:
-        logger.warning(f"Plate {plate_id} not found; provenance not recorded")
-        return
-    delete_map_annotations(conn, plate, ns=OmeroScreenNS.PROVENANCE)
-    add_map_annotations(conn, plate, record, ns=OmeroScreenNS.PROVENANCE)
+    Args:
+        store: Where the run's results are stored.
+        record: The run's provenance, from :func:`run_provenance`.
+        units: A ``--well`` run: the record goes on these wells, and the
+            run keeps the provenance of its last full run, which
+            :func:`warn_if_results_from_other_version` compares against.
+    """
+    targets: list[Target] = [None] if units is None else list(units)
+    store.write_provenance(targets, record)
+    where = (
+        "the plate"
+        if units is None
+        else f"wells {', '.join(u.key for u in units)}"
+    )
     lines = "\n".join(f"  {key}: {value}" for key, value in record.items())
-    logger.info(f"Provenance of plate {plate_id}:\n{lines}")
+    logger.info(f"Provenance of {where}:\n{lines}")
+
+
+def _release(version_string: str) -> tuple[int, ...]:
+    """The numeric release of a version string: ``0.10.8`` -> ``(0, 10, 8)``.
+
+    Empty when the string does not start with a number (e.g. ``not installed``).
+    """
+    match = re.match(r"\d+(?:\.\d+)*", version_string)
+    return tuple(int(part) for part in match[0].split(".")) if match else ()
+
+
+def warn_if_results_from_other_version(
+    store: Store, plate_id: int, run: str = "plate"
+) -> None:
+    """Warn before merging new rows into results of another pipeline version.
+
+    A ``--well`` (``--image``) run merges its rows into the plate's (dataset's)
+    existing tables. If those tables were written by a different omero-screen
+    version (read from the run's provenance annotation), the merged table
+    mixes versions: log a WARNING naming both. A run with results but no
+    provenance gets the same warning with the version unknown. ``run`` names
+    the run in the messages.
+    """
+    previous = store.read_provenance(None).get("version omero-screen")
+    current = _version("omero-screen")
+    if previous == current:
+        return
+    if previous is None:
+        logger.warning(
+            f"The existing results of {run} {plate_id} have no provenance "
+            f"record, so their pipeline version is unknown; merging rows "
+            f"from omero-screen {current} into them."
+        )
+        return
+    old, new = _release(str(previous)), _release(current)
+    if old and new:
+        relation = "an older" if old < new else "a newer"
+    else:
+        relation = "a different"
+    logger.warning(
+        f"The existing results of {run} {plate_id} come from {relation} "
+        f"pipeline version (omero-screen {previous}); merging rows from "
+        f"omero-screen {current} into them. Re-run the full {run} for "
+        f"results from one version."
+    )
