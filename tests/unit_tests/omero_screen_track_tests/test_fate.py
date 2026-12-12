@@ -484,6 +484,8 @@ def test_resolve_walker_by_channels() -> None:
     assert isinstance(resolve_walker(["pip", "geminin", "H2B", "Tub"], 10), FucciWalker)
     walker = resolve_walker(["H2B_rfp", "tub_cell", "DAPI"], 10)
     assert isinstance(walker, H2BTubWalker) and walker.h2b == "h2b_rfp"
+    # H2B content is DNA x area: meaningless without a DNA column (#97).
+    assert walker.needs_dna and not FucciWalker.needs_dna
     assert resolve_walker(["H2B", "DAPI"], 10) is None
     assert resolve_walker(["DAPI", "Tub"], 10) is None
 
