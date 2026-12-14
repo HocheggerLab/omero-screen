@@ -1,0 +1,17 @@
+---
+title: "7. Clean up"
+---
+
+Remove as much as you like; each step is independent.
+
+| To remove | Command |
+|---|---|
+| The example plates and their results (to start again) | `omero-screen test-data --remove` |
+| Stop the server, keeping its data | `omero-screen server stop` |
+| The server and everything imported into it | `omero-screen server remove` |
+| The downloaded example files | `rm -rf ~/.cache/omero-screen/test-data` |
+| OMERO-Screen itself | `omero-screen self uninstall` |
+| The Docker images (about 1.5 GB) | `docker image prune -a` (removes all unused images) |
+
+`test-data --remove` only touches plates in the demo screens (*OmeroScreen
+demo IF*, *OmeroScreen demo 4i*) on the local server. It lists them and asks before deleting.

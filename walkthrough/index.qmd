@@ -1,0 +1,39 @@
+---
+title: "Try OMERO-Screen"
+---
+
+This walkthrough takes you from an empty computer to a published-style
+cell-cycle figure, using example data and an OMERO server that runs on your
+own machine. You need no OMERO account and no data of your own.
+
+<!-- VIDEO: overview of the whole walkthrough -->
+
+## What you will do
+
+| Step | What happens | Time |
+|---|---|---|
+| [1. Install](install.qmd) | Install OMERO-Screen and start a local OMERO server in Docker | 20–30 min, mostly downloads |
+| [2. Load the data](data.qmd) | Download the example plates from Zenodo and import them into OMERO | 2–5 min |
+| [3. Run the pipeline](pipeline.qmd) | Segment every cell, measure it, and assign its cell-cycle phase | 3 min per plate |
+| [4. Look at the cells](napari.qmd) | Check the segmentation in napari | 5 min |
+| [5. Make the figure](figure.qmd) | Load the three repeats into CellView and plot the cell cycle | 5 min |
+| [6. Train a classifier](cellclass.qmd) | Label cells, then train a micronucleus classifier | 20 min |
+| [7. Clean up](cleanup.qmd) | Remove the data, the server, or everything | 1 min |
+
+## The example experiment
+
+RPE-1 cells were treated with a control siRNA (Scrm, well A1) or an siRNA
+against Cyclin A2 (well C1), pulsed with EdU, fixed and stained for DNA (DAPI),
+tubulin, γH2AX and EdU. Each well was imaged as a 3 × 3 grid of fields at 10×.
+The experiment was repeated three times, giving three plates. Cyclin A2
+depletion arrests cells in G2/M, which is what the figure in step 5 shows.
+
+The data are on Zenodo: [10.5281/zenodo.25010469](https://doi.org/10.5281/zenodo.25010469).
+
+## What you need
+
+- **A computer** with macOS, Linux, or Windows 10/11 (through WSL2), 16 GB RAM
+  and about 15 GB of free disk. A GPU is not needed; the example plates are
+  small enough for a CPU.
+- **Docker.** Step 1 says how to get it for your system.
+- **An internet connection** for the downloads.

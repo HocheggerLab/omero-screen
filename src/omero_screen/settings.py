@@ -13,6 +13,16 @@ of the repository:
     ``~/.config/omero-screen/config.toml`` (or ``$OMERO_SCREEN_CONFIG_DIR``):
     the site, the user's OMERO name and group, paths, overrides. Written by
     ``omero-screen setup``.
+``profiles``
+    A user config can hold several named profiles, one per OMERO server
+    (``[profiles.sussex]``, ``[profiles.local]``), plus a ``default``. A
+    profile bundles the server and login with its own image cache and CellView
+    database: OMERO IDs are per server, so plate 3651 on two servers must
+    never share a cache entry or a database. The active profile is
+    ``--profile`` > ``$OMERO_SCREEN_PROFILE`` > ``default``; switch the
+    default with ``omero-screen use <name>``. Tables outside ``[profiles]``
+    are shared by all of them. A config without ``[profiles]`` is one
+    profile, named after its site.
 
 Values already in the environment are never replaced, so precedence is, from
 lowest to highest: built-in defaults < site profile < user config < ``.env``
@@ -58,6 +68,15 @@ ENV_KEYS: dict[tuple[str, str], str] = {
 
 #: Keys whose values are paths (``~`` is expanded).
 PATH_KEYS = {key for key in ENV_KEYS if key[0] == "paths"}
+
+
+#: Environment variable naming the active profile.
+PROFILE_ENV = "OMERO_SCREEN_PROFILE"
+#: Name of the one profile in a config without ``[profiles]`` and no site.
+LEGACY_PROFILE = "default"
+#: Where the cache and CellView database are when nothing sets them.
+DEFAULT_CACHE = "~/omero-cache"
+DEFAULT_CELLVIEW_DB = "~/.cellview/cellview.duckdb"
 
 
 class ConfigError(RuntimeError):
@@ -124,12 +143,16 @@ class Settings:
         sources: For each ``(table, key)``: ``"site:<name>"`` or ``"user"``.
         site: Name or path of the site profile, if any.
         user_file: The user config file, if it exists.
+        profile: The active profile's name, if the config has any.
+        profiles: All profile names in the user config.
     """
 
     values: dict[str, Any] = field(default_factory=dict)
     sources: dict[tuple[str, str], str] = field(default_factory=dict)
     site: str | None = None
     user_file: Path | None = None
+    profile: str | None = None
+    profiles: list[str] = field(default_factory=list)
 
     def get(self, table: str, key: str, default: Any = None) -> Any:
         """A value from the merged config."""
@@ -150,19 +173,154 @@ def _record(
                 sources[(table, key)] = label
 
 
-def load(path: Path | None = None) -> Settings:
+@dataclass
+class UserConfig:
+    """The user config file, split into profiles.
+
+    Attributes:
+        shared: Keys and tables outside ``[profiles]``, common to all.
+        profiles: Each profile's own keys and tables, by name.
+        default: The ``default`` profile name, if set.
+        profiled: Whether the file has ``[profiles]`` (else it is one
+            profile written flat, as before profiles existed).
+    """
+
+    shared: dict[str, Any] = field(default_factory=dict)
+    profiles: dict[str, dict[str, Any]] = field(default_factory=dict)
+    default: str | None = None
+    profiled: bool = False
+
+
+def read_profiles(path: Path | None = None) -> UserConfig:
+    """The user config as profiles (empty if there is no file)."""
+    raw = read_user_config(path)
+    if "profiles" in raw:
+        return UserConfig(
+            shared={
+                k: v
+                for k, v in raw.items()
+                if k not in ("profiles", "default")
+            },
+            profiles={k: dict(v) for k, v in raw["profiles"].items()},
+            default=raw.get("default"),
+            profiled=True,
+        )
+    if not raw:
+        return UserConfig()
+    name = str(raw.get("site") or LEGACY_PROFILE)
+    name = Path(name).stem if name.endswith(".toml") else name
+    return UserConfig(profiles={name: raw}, default=name)
+
+
+def active_profile(config: UserConfig, name: str | None = None) -> str | None:
+    """The profile in effect: ``name``, ``$OMERO_SCREEN_PROFILE``, the default.
+
+    Raises:
+        ConfigError: If the chosen profile does not exist.
+    """
+    if not config.profiles:
+        return None
+    chosen = name or os.environ.get(PROFILE_ENV) or config.default
+    if chosen is None:
+        return next(iter(config.profiles))
+    if chosen not in config.profiles:
+        raise ConfigError(
+            f"No profile {chosen!r} in {user_config_path()}. Profiles: "
+            f"{', '.join(config.profiles)}."
+        )
+    return chosen
+
+
+def profile_values(config: UserConfig, name: str) -> dict[str, Any]:
+    """One profile merged over the shared tables.
+
+    In a config with ``[profiles]``, a profile that sets no cache or
+    CellView database gets its own (``~/omero-cache/<name>``,
+    ``~/.cellview/<name>.duckdb``): plate IDs repeat across servers.
+    """
+    values = _merge(config.shared, config.profiles[name])
+    if config.profiled:
+        paths = dict(values.get("paths", {}))
+        paths.setdefault("cache", f"{DEFAULT_CACHE}/{name}")
+        paths.setdefault("cellview_db", f"~/.cellview/{name}.duckdb")
+        values["paths"] = paths
+    return values
+
+
+def save_profile(
+    name: str,
+    data: dict[str, Any],
+    *,
+    make_default: bool = False,
+    path: Path | None = None,
+) -> Path:
+    """Add or replace one profile, keeping the others.
+
+    A flat config becomes a profile config; its profile keeps the cache and
+    CellView database it used (the defaults, unless it set its own), so
+    adding a second server moves nothing.
+
+    Args:
+        name: Profile name.
+        data: The profile's tables, e.g. ``{"site": "local", "omero": {...}}``.
+        make_default: Also make it the default profile.
+        path: User config file; default :func:`user_config_path`.
+    """
+    config = read_profiles(path)
+    if not config.profiled:
+        for old in config.profiles.values():
+            paths = dict(old.get("paths", {}))
+            paths.setdefault("cache", DEFAULT_CACHE)
+            paths.setdefault("cellview_db", DEFAULT_CELLVIEW_DB)
+            old["paths"] = paths
+    config.profiles[name] = data
+    if make_default or config.default is None:
+        config.default = name
+    return _write_profiles(config, path)
+
+
+def set_default_profile(name: str, path: Path | None = None) -> Path:
+    """Make ``name`` the default profile.
+
+    Raises:
+        ConfigError: If there is no such profile.
+    """
+    config = read_profiles(path)
+    if name not in config.profiles:
+        raise ConfigError(
+            f"No profile {name!r}. Profiles: {', '.join(config.profiles) or 'none'}."
+        )
+    if not config.profiled:
+        return path or user_config_path()  # one flat profile: already it
+    config.default = name
+    return _write_profiles(config, path)
+
+
+def _write_profiles(config: UserConfig, path: Path | None) -> Path:
+    data: dict[str, Any] = {"default": config.default, **config.shared}
+    data["profiles"] = config.profiles
+    return write_user_config(data, path)
+
+
+def load(path: Path | None = None, profile: str | None = None) -> Settings:
     """Read the user config and the site profile it names.
 
     Args:
         path: User config file; default :func:`user_config_path`.
+        profile: Profile to use; default :func:`active_profile`'s choice.
 
     Returns:
         The merged settings; empty if there is no user config.
+
+    Raises:
+        ConfigError: If the chosen profile does not exist.
     """
     path = path or user_config_path()
     if not path.exists():
         return Settings()
-    user = tomllib.loads(path.read_text())
+    config = read_profiles(path)
+    name = active_profile(config, profile)
+    user = profile_values(config, name) if name else {}
     site_name = user.get("site")
     site = load_site(site_name) if site_name else {}
     sources: dict[tuple[str, str], str] = {}
@@ -173,6 +331,8 @@ def load(path: Path | None = None) -> Settings:
         sources=sources,
         site=site_name,
         user_file=path,
+        profile=name if config.profiled else None,
+        profiles=list(config.profiles) if config.profiled else [],
     )
 
 

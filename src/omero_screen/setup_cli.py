@@ -13,6 +13,7 @@ import importlib.util
 import os
 import shutil
 import sys
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,25 @@ DOCTOR_FAILED = 1
 @click.group(context_settings={"help_option_names": ["-h", "--help"]})
 def cli() -> None:
     """Configure omero-screen and check the installation."""
+
+
+def _use_profile(profile: str | None) -> None:
+    """Apply ``--profile`` (a no-op without it)."""
+    if profile is None:
+        return
+    from omero_screen.config import switch_profile
+
+    try:
+        switch_profile(profile)
+    except settings.ConfigError as err:
+        raise click.ClickException(str(err)) from err
+
+
+profile_option = click.option(
+    "--profile",
+    default=None,
+    help="Profile (server) to use instead of the default; see `omero-screen profiles`.",
+)
 
 
 # --- setup -------------------------------------------------------------------
@@ -115,7 +135,17 @@ def _choose_cache(
     is_flag=True,
     help="Do not test the login before saving.",
 )
+@click.option(
+    "--profile",
+    "profile_name",
+    default=None,
+    help=(
+        "Write this profile (one per OMERO server), keeping the others; "
+        "default: the active profile."
+    ),
+)
 def setup(
+    profile_name: str | None,
     site: str | None,
     host: str | None,
     username: str | None,
@@ -127,9 +157,14 @@ def setup(
     """Write the user config and the OMERO password file.
 
     Settings already in the user config that setup doesn't ask about are
-    kept.
+    kept. With ``--profile``, only that profile is written; the others stay.
     """
-    existing = settings.read_user_config()
+    user_config = settings.read_profiles()
+    try:
+        target = profile_name or settings.active_profile(user_config)
+    except settings.ConfigError:
+        target = None
+    existing = user_config.profiles.get(target, {}) if target else {}
     sites = settings.available_sites()
     if site is None:
         site = click.prompt(
@@ -189,8 +224,22 @@ def setup(
     if cache_dir:
         paths["cache"] = cache_dir
         data["paths"] = paths
-    path = settings.write_user_config(data)
-    click.echo(f"Wrote {path}. Next: omero-screen doctor")
+    if user_config.profiled or (
+        profile_name and profile_name != _flat_profile(user_config)
+    ):
+        assert target
+        path = settings.save_profile(target, data)
+        click.echo(
+            f"Wrote profile {target!r} in {path}. Next: omero-screen doctor"
+        )
+    else:
+        path = settings.write_user_config(data)
+        click.echo(f"Wrote {path}. Next: omero-screen doctor")
+
+
+def _flat_profile(user_config: settings.UserConfig) -> str | None:
+    """The name of a flat config's one profile (None if empty)."""
+    return next(iter(user_config.profiles), None)
 
 
 # --- doctor ------------------------------------------------------------------
@@ -239,8 +288,9 @@ def _check_config() -> Check:
     path = settings.user_config_path()
     cfg = settings.load()
     if path.exists():
+        where = f"profile: {cfg.profile}, " if cfg.profile else ""
         return Check(
-            "User config", True, f"{path} (site: {cfg.site or 'none'})"
+            "User config", True, f"{path} ({where}site: {cfg.site or 'none'})"
         )
     dev = os.environ.get("HOST") and os.environ.get("USERNAME")
     return Check(
@@ -409,13 +459,15 @@ def _check_update(channel: str = "stable") -> Check:
 
 
 @cli.command()
+@profile_option
 @click.option(
     "--offline",
     is_flag=True,
     help="Skip the test connection to OMERO and the update check.",
 )
-def doctor(offline: bool) -> None:
+def doctor(offline: bool, profile: str | None) -> None:
     """Check the installation and configuration; explain any fix."""
+    _use_profile(profile)
     probes: list[Callable[[], Check | list[Check]]] = [
         _check_version,
         _check_python,
@@ -459,10 +511,14 @@ def config() -> None:
 
 
 @config.command("show")
-def config_show() -> None:
+@profile_option
+def config_show(profile: str | None) -> None:
     """Print the settings in effect and where each came from."""
+    _use_profile(profile)
     cfg = settings.load()
     click.echo(f"user config:  {cfg.user_file or 'none'}")
+    if cfg.profile:
+        click.echo(f"profile:      {cfg.profile}")
     click.echo(f"site profile: {cfg.site or 'none'}")
     click.echo("")
     rows = settings.describe(cfg)
@@ -478,6 +534,48 @@ def config_show() -> None:
     for table in ("segmentation", "features", "stitching"):
         if cfg.section(table):
             click.echo(f"[{table}] configured (site profile / user config)")
+
+
+# --- profiles ----------------------------------------------------------------
+
+
+@cli.command("profiles")
+def profiles_list() -> None:
+    """List the profiles (one per OMERO server); * marks the active one."""
+    user_config = settings.read_profiles()
+    if not user_config.profiles:
+        click.echo("No config yet. Run: omero-screen setup")
+        return
+    active = settings.active_profile(user_config)
+    for name in user_config.profiles:
+        values = settings.profile_values(user_config, name)
+        site = settings.load_site(values["site"]) if values.get("site") else {}
+        host = values.get("omero", {}).get("host") or site.get(
+            "omero", {}
+        ).get("host", "?")
+        mark = "*" if name == active else " "
+        default = " (default)" if name == user_config.default else ""
+        click.echo(f"{mark} {name:12} {host}{default}")
+    if os.environ.get(settings.PROFILE_ENV):
+        click.echo(f"(active from ${settings.PROFILE_ENV})")
+
+
+@cli.command("use")
+@click.argument("name")
+def use(name: str) -> None:
+    """Make profile NAME the default for every command.
+
+    For a single command, use --profile NAME (or $OMERO_SCREEN_PROFILE).
+    """
+    try:
+        settings.set_default_profile(name)
+    except settings.ConfigError as err:
+        raise click.ClickException(str(err)) from err
+    click.echo(f"Default profile: {name}")
+    if (env := os.environ.get(settings.PROFILE_ENV)) and env != name:
+        click.echo(
+            f"Note: ${settings.PROFILE_ENV}={env} still wins in this shell."
+        )
 
 
 # --- models ------------------------------------------------------------------
@@ -520,12 +618,21 @@ def models_pull(model_set: str) -> None:
     a site set by adding ``[segmentation] model_set = "<MODEL_SET>"`` to the
     user config.
     """
-    import urllib.request
-
     if model_set == "stock":
         _pull_stock()
         return
     sets = settings.load().section("segmentation").get("model_sets", {})
+    _pull_model_set(model_set, sets)
+    click.echo(
+        f'Done. Use it with  [segmentation] model_set = "{model_set}"  '
+        f"in {settings.user_config_path()}"
+    )
+
+
+def _pull_model_set(model_set: str, sets: dict[str, Any]) -> None:
+    """Download the files of ``model_set`` (one of ``sets``) not yet present."""
+    import urllib.request
+
     if model_set not in sets:
         raise click.ClickException(
             f"Unknown model set {model_set!r}; available: "
@@ -553,10 +660,6 @@ def models_pull(model_set: str) -> None:
             raise click.ClickException(f"Checksum mismatch for {name}")
         partial.replace(dest)
         click.echo(f"fetched {name}")
-    click.echo(
-        f'Done. Use it with  [segmentation] model_set = "{model_set}"  '
-        f"in {settings.user_config_path()}"
-    )
 
 
 def _classifier_project(conn: Any) -> Any:
@@ -648,6 +751,441 @@ def models_publish(model: Path, replace: bool) -> None:
         )
     finally:
         conn.close()
+
+
+# --- server ------------------------------------------------------------------
+
+
+@cli.group()
+def server() -> None:
+    """Run a local OMERO server in Docker, for trying omero-screen.
+
+    OMERO.server listens on localhost:4064 and OMERO.web on
+    http://localhost:4080 (login root / omero). Docker must be running.
+    Load example data into it with ``omero-screen test-data``.
+    """
+
+
+def _server_call(action: Callable[[], Any]) -> Any:
+    """Run a local-server action, turning Docker errors into CLI errors."""
+    from omero_screen import local_server
+
+    try:
+        return action()
+    except local_server.DockerError as err:
+        raise click.ClickException(str(err)) from err
+
+
+def add_local_profile(make_default: bool | None = None) -> bool:
+    """Add (or refresh) the ``local`` profile for the local server.
+
+    Other profiles are kept. ``local`` becomes the default when asked, or
+    when there was no other profile.
+
+    Returns:
+        Whether ``local`` is now the default profile.
+    """
+    from omero_screen import local_server
+
+    user_config = settings.read_profiles()
+    others = [n for n in user_config.profiles if n != local_server.SITE]
+    if make_default is None:
+        make_default = not others
+    password_file = settings.write_password_file(
+        settings.config_dir() / "local-server-password", local_server.PASSWORD
+    )
+    data = dict(user_config.profiles.get(local_server.SITE, {}))
+    data["site"] = local_server.SITE
+    data["omero"] = {
+        **data.get("omero", {}),
+        "username": local_server.USERNAME,
+        "password_file": str(password_file),
+    }
+    settings.save_profile(local_server.SITE, data, make_default=make_default)
+    return settings.read_profiles().default == local_server.SITE
+
+
+@server.command("start")
+@click.option(
+    "--use/--no-use",
+    "make_default",
+    default=None,
+    help=(
+        "Make the `local` profile the default (default: only if you have "
+        "no other profile)."
+    ),
+)
+@click.option(
+    "--timeout",
+    type=float,
+    default=600,
+    show_default=True,
+    help="Seconds to wait for OMERO to accept a login.",
+)
+def server_start(make_default: bool | None, timeout: float) -> None:
+    """Start the server; the first start downloads ~1.5 GB of images.
+
+    Adds a `local` profile to your config; other profiles are kept.
+    """
+    from omero_screen import local_server
+
+    click.echo(
+        "Starting the local OMERO server (the first time downloads the images) ..."
+    )
+    started = _server_call(local_server.start)
+    if started:
+        click.echo(
+            "Waiting for OMERO to accept a login (a minute or two the first time) ..."
+        )
+    _server_call(lambda: local_server.wait_until_ready(timeout=timeout))
+    click.echo(
+        f"OMERO is running: {local_server.HOST}:{local_server.PORT}, web "
+        f"{local_server.WEB_URL} (login {local_server.USERNAME} / "
+        f"{local_server.PASSWORD})."
+    )
+    if add_local_profile(make_default):
+        click.echo(
+            "Profile `local` is the default: omero-screen uses this server."
+        )
+        click.echo("Next: omero-screen test-data")
+    else:
+        default = settings.read_profiles().default
+        click.echo(
+            f"Added profile `local`; your default is still `{default}`. Use "
+            "the local server with --profile local, or switch: omero-screen use local"
+        )
+        click.echo("Next: omero-screen test-data")
+
+
+@server.command("stop")
+def server_stop() -> None:
+    """Stop the server; imported data is kept."""
+    from omero_screen import local_server
+
+    _server_call(local_server.stop)
+    click.echo("Stopped the local OMERO server; its data is kept.")
+
+
+@server.command("status")
+def server_status() -> None:
+    """Say which parts of the server are running."""
+    from omero_screen import local_server
+
+    running = _server_call(local_server.running_services)
+    if "omeroserver" not in running:
+        click.echo("Not running (start it with: omero-screen server start)")
+        return
+    click.echo(
+        f"OMERO.server: running on {local_server.HOST}:{local_server.PORT}"
+    )
+    if "omeroweb" in running:
+        click.echo(f"OMERO.web:    running on {local_server.WEB_URL}")
+    else:
+        click.echo(
+            "OMERO.web:    not running (omero-screen server start adds it)"
+        )
+
+
+@server.command("remove")
+@click.option("--yes", is_flag=True, help="Do not ask for confirmation.")
+def server_remove(yes: bool) -> None:
+    """Stop the server and delete its data, including every imported plate."""
+    from omero_screen import local_server
+
+    if not yes:
+        click.confirm(
+            "Delete the local OMERO server and all plates imported into it?",
+            abort=True,
+        )
+    _server_call(local_server.remove)
+    click.echo(
+        "Removed the local OMERO server and its data. The Docker images stay "
+        "(docker image prune removes unused ones)."
+    )
+
+
+# --- test-data ---------------------------------------------------------------
+
+
+def _mb(n: int) -> str:
+    return f"{n / 1e6:,.0f} MB"
+
+
+def _list_datasets() -> None:
+    """Print the datasets, with download sizes when Zenodo answers."""
+    from omero_screen import test_data
+
+    try:
+        files = test_data.resolve_files()
+    except test_data.TestDataError:
+        files = {}
+    click.echo(
+        "Example data (load with the flag, e.g. omero-screen test-data --if):"
+    )
+    for ds in test_data.DATASETS.values():
+        if not ds.bundles:
+            size = "coming soon"
+        elif files and all(b in files for b in ds.bundles):
+            size = _mb(sum(files[b].size for b in ds.bundles))
+        else:
+            size = ""
+        plates = f"{len(ds.bundles)} plates" if ds.bundles else ""
+        click.echo(f"  --{ds.name:<6} {ds.title}")
+        click.echo(f"  {'':8} {', '.join(x for x in (plates, size) if x)}")
+    click.echo(f"Source: https://doi.org/{test_data.CONCEPT_DOI}")
+
+
+def _require_local_server() -> None:
+    from omero_screen import local_server
+
+    running = _server_call(local_server.running_services)
+    if "omeroserver" not in running:
+        raise click.ClickException(
+            "The local OMERO server is not running; start it with: "
+            "omero-screen server start"
+        )
+    if not local_server.can_login():
+        raise click.ClickException(
+            "The local OMERO server is starting but does not accept logins "
+            "yet; wait a minute and try again (omero-screen server start "
+            "waits for it)."
+        )
+
+
+def _download_bundles(remotes: list[Any]) -> list[Path]:
+    """Download with one progress bar over all files."""
+    import threading
+
+    from omero_screen import test_data
+
+    dest = test_data.download_dir()
+    needed = test_data.free_space_needed(remotes)
+    # Room for the downloads plus one unpacked plate (zips barely compress TIFFs).
+    room = needed + 2 * max(r.size for r in remotes)
+    if test_data.disk_free(dest) < room:
+        raise click.ClickException(
+            f"Not enough disk space in {dest}: need about {_mb(room)}, "
+            f"{_mb(test_data.disk_free(dest))} free."
+        )
+    lock = threading.Lock()
+    total = sum(r.size for r in remotes)
+    with click.progressbar(
+        length=total, label=f"Downloading {_mb(total)}", file=sys.stderr
+    ) as bar:
+
+        def progress(n: int) -> None:
+            with lock:
+                bar.update(n)
+
+        try:
+            return test_data.download_all(remotes, dest, progress=progress)
+        except test_data.TestDataError as err:
+            raise click.ClickException(str(err)) from err
+
+
+def _remove_test_data(chosen: list[Any], yes: bool) -> None:
+    """``test-data --remove``: delete demo plates and what was made from them."""
+    from omero_screen import local_server, test_data
+    from omero_screen.config import switch_profile
+
+    _require_local_server()
+    names = (
+        [test_data.plate_name(b) for ds in chosen for b in ds.bundles]
+        if chosen
+        else None
+    )
+    with test_data.connect() as conn:
+        demo = test_data.find_demo(conn, names)
+        if not demo.plates:
+            click.echo(
+                "No example plates to remove (they live in the screens "
+                f"{', '.join(test_data.DEMO_SCREENS)})."
+            )
+            return
+        click.echo(
+            f"On the local server ({local_server.HOST}:{local_server.PORT}), "
+            "this deletes:"
+        )
+        for plate_id, name in sorted(demo.plates.items()):
+            click.echo(f"  plate {plate_id:>6}  {name}")
+        if demo.datasets:
+            click.echo(
+                f"  {len(demo.datasets)} pipeline dataset(s) in project Screens"
+            )
+        click.echo("  and their zarr cache and CellView rows (profile local).")
+        if not yes:
+            click.confirm("Delete them?", abort=True)
+        test_data.delete_demo(conn, demo)
+    if local_server.SITE in settings.read_profiles().profiles:
+        switch_profile(local_server.SITE)
+        # A .env or exported variable can override the profile; plate IDs
+        # repeat across servers, so only clear caches that are the local
+        # server's.
+        if test_data.settings_target_local_server():
+            test_data.clear_cache(demo.plates)
+            test_data.clear_cellview(demo.plates)
+        else:
+            click.echo(
+                "Kept the zarr cache and CellView rows: the settings in effect "
+                "point at another OMERO server (check .env / environment)."
+            )
+    removed = set(demo.plates.values())
+    flags = [
+        f"--{ds.name}"
+        for ds in test_data.DATASETS.values()
+        if removed & {test_data.plate_name(b) for b in ds.bundles}
+    ]
+    click.echo(
+        f"Removed {len(demo.plates)} plate(s). Load them again with "
+        f"omero-screen test-data {' '.join(flags)}"
+    )
+
+
+@cli.command("test-data")
+@click.option(
+    "--if", "if_", is_flag=True, help="Immunofluorescence screen (3 plates)."
+)
+@click.option(
+    "--4i", "four_i", is_flag=True, help="4i plate, two staining rounds."
+)
+@click.option("--track", is_flag=True, help="Live-cell tracking plate.")
+@click.option(
+    "--remove",
+    is_flag=True,
+    help=(
+        "Delete the example plates (those of the flags given, else all) "
+        "and their results, to start again."
+    ),
+)
+@click.option("--yes", is_flag=True, help="With --remove: do not ask first.")
+def test_data_cmd(
+    if_: bool, four_i: bool, track: bool, remove: bool, yes: bool
+) -> None:
+    """Load example plates from Zenodo into the local OMERO server.
+
+    Without a flag, lists the datasets and their sizes. Downloads are kept
+    in ~/.cache/omero-screen/test-data, so a re-run does not fetch them
+    again; plates already on the server are skipped. Needs the local server
+    (omero-screen server start).
+
+    --remove deletes example plates again: only plates in the screen
+    "OmeroScreen demo" on the local server, never another server, together
+    with the pipeline's datasets for them, their zarr cache and their
+    CellView rows (of the `local` profile).
+    """
+    from omero_screen import local_server, test_data
+
+    chosen = [
+        test_data.DATASETS[name]
+        for name, flag in (("if", if_), ("4i", four_i), ("track", track))
+        if flag
+    ]
+    if remove:
+        _remove_test_data(chosen, yes)
+        return
+    if not chosen:
+        _list_datasets()
+        return
+    for ds in chosen:
+        if not ds.bundles:
+            click.echo(f"--{ds.name}: not published yet; skipped.")
+    chosen = [ds for ds in chosen if ds.bundles]
+    if not chosen:
+        return
+    _require_local_server()
+    if local_server.SITE not in settings.read_profiles().profiles:
+        add_local_profile()
+
+    local = settings.load(profile=local_server.SITE)
+    model_set = local.section("segmentation").get("model_set")
+    if model_set:
+        click.echo(f"Segmentation models ({model_set}):")
+        _pull_model_set(
+            model_set, local.section("segmentation").get("model_sets", {})
+        )
+
+    try:
+        files = test_data.resolve_files()
+    except test_data.TestDataError as err:
+        raise click.ClickException(str(err)) from err
+    bundles = [b for ds in chosen for b in ds.bundles]
+    screen_of = {b: ds.screen for ds in chosen for b in ds.bundles}
+    missing = [b for b in bundles if b not in files]
+    if missing:
+        raise click.ClickException(
+            f"Not in the Zenodo record: {', '.join(missing)}. Update "
+            "omero-screen (omero-screen self update)."
+        )
+
+    loaded: dict[str, int] = {}
+    with test_data.connect() as conn:
+        todo = []
+        for bundle in bundles:
+            plate = test_data.find_plate(conn, test_data.plate_name(bundle))
+            # The pipeline deletes metadata.xlsx once parsed, so a plate in
+            # the screen counts as loaded with or without it.
+            if plate is not None:
+                loaded[test_data.plate_name(bundle)] = plate.getId()
+                click.echo(
+                    f"Already on the server: {plate.getName()} (ID {plate.getId()})"
+                )
+            else:
+                todo.append(bundle)
+    if todo:
+        paths = _download_bundles([files[b] for b in todo])
+        for index, path in enumerate(paths, 1):
+            name = test_data.plate_name(path.name)
+            try:
+                with test_data.workdir() as tmp:
+                    plate_dir = test_data.extract(path, Path(tmp))
+                    with test_data.connect() as conn:
+                        plate = test_data.find_plate(conn, name)
+                    if plate is None:
+                        click.echo(
+                            f"Importing {name} ({index}/{len(paths)}, a few "
+                            "minutes each) ..."
+                        )
+                        test_data.import_plate(plate_dir, screen_of[path.name])
+                    with test_data.connect() as conn:
+                        plate = test_data.find_plate(conn, name)
+                        if plate is None:
+                            raise test_data.TestDataError(
+                                f"{name} was imported but is not on the server."
+                            )
+                        if not test_data.has_metadata(plate):
+                            test_data.attach_metadata(
+                                conn, plate, plate_dir / "metadata.xlsx"
+                            )
+                        loaded[name] = plate.getId()
+            except (test_data.TestDataError, zipfile.BadZipFile) as err:
+                raise click.ClickException(str(err)) from err
+            click.echo(f"Loaded {name} (ID {loaded[name]})")
+
+    with test_data.connect() as conn:
+        for ds in chosen:
+            test_data.tag_screen(conn, ds.screen)
+    click.echo(
+        f"\nBrowse the plates at {local_server.WEB_URL} (login "
+        f"{local_server.USERNAME} / {local_server.PASSWORD}):"
+    )
+    for ds in chosen:
+        click.echo(f"  Screen '{ds.screen}'")
+        for name in (test_data.plate_name(b) for b in ds.bundles):
+            click.echo(f"    {loaded[name]:>6}  {name}")
+    flag = (
+        ""
+        if settings.read_profiles().default == local_server.SITE
+        else " --profile local"
+    )
+    click.echo("Next:")
+    for ds in chosen:
+        ids = [loaded[test_data.plate_name(b)] for b in ds.bundles]
+        for line in test_data.next_steps(ds.name, ids, flag):
+            click.echo(f"  {line}")
+    click.echo(
+        f"Downloads are kept in {test_data.download_dir()}; delete them when "
+        "you are done."
+    )
 
 
 # --- self --------------------------------------------------------------------

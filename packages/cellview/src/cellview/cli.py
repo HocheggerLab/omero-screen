@@ -10,6 +10,7 @@ documentation discovery do not pull in DuckDB, pandas or the OMERO stack.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -118,19 +119,41 @@ def _nucleus_option(func: Any) -> Any:
     type=click.Path(path_type=Path),
     default=None,
     help=(
-        "Path to the DuckDB database file. "
-        "Defaults to ~/.cellview/cellview.duckdb"
+        "Path to the DuckDB database file. Defaults to the active profile's "
+        "database (~/.cellview/cellview.duckdb without profiles)."
+    ),
+)
+@click.option(
+    "--profile",
+    default=None,
+    help=(
+        "omero-screen profile (OMERO server) whose database and server to "
+        "use; see `omero-screen profiles`."
     ),
 )
 @click.version_option(package_name="cellview")
 @click.pass_context
-def cli(ctx: click.Context, db: Path | None) -> None:
+def cli(ctx: click.Context, db: Path | None, profile: str | None) -> None:
     """CellView: manage and explore single-cell measurement data.
 
     Import measurements produced by the OMERO-Screen pipeline into a local
     DuckDB database, inspect projects, experiments and plates, and launch
     notebooks for interactive analysis.
     """
+    if profile:
+        from omero_screen.config import switch_profile
+        from omero_screen.settings import ConfigError
+
+        try:
+            switch_profile(profile)
+        except ConfigError as err:
+            raise click.ClickException(str(err)) from err
+    if db is not None:
+        # Commands that open the default database themselves (explore, and
+        # the notebook kernel it starts) read DATABASE_PATH; TEST_DATABASE
+        # would take precedence over it.
+        os.environ["DATABASE_PATH"] = str(db.expanduser())
+        os.environ["TEST_DATABASE"] = "false"
     ctx.obj = Context(db_path=db)
     ctx.call_on_close(ctx.obj.close)
     # argparse printed help and exited 0 for a bare `cellview`; Click 8.2
