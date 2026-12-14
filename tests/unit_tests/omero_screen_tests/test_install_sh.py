@@ -7,6 +7,7 @@ outage); the stub ``uv sync`` makes a ``.venv`` with a fake ``omero-screen``.
 import io
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 from pathlib import Path
@@ -328,6 +329,10 @@ def test_local_server_starts_the_server_after_installing(fake: Path) -> None:
     assert "setup" not in log.replace("server start", "")
 
 
+@pytest.mark.skipif(
+    shutil.which("docker", path="/usr/bin:/bin") is not None,
+    reason="docker is installed in the system path the test runs with",
+)
 def test_local_server_without_docker_stops_before_downloading(
     fake: Path,
 ) -> None:
