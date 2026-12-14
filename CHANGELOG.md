@@ -1,3 +1,9 @@
+## omero-screen-v0.12.1b0 (2026-12-14)
+
+### Fix
+
+- **install**: reviewer demo - local OMERO server, example data and the Try OMERO-Screen walkthrough (#136)
+
 ## omero-screen-v0.12.0 (2026-12-14)
 
 ### Feat

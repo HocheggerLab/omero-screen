@@ -1,6 +1,6 @@
 """OMERO Screen: Tools for managing and analyzing high-throughput screening data with OMERO."""
 
-__version__ = "0.12.0"
+__version__ = "0.12.1b0"
 
 import json
 import os

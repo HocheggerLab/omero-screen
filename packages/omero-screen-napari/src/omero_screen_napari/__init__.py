@@ -1,4 +1,4 @@
-__version__ = "0.12.0"
+__version__ = "0.12.1b0"
 
 from omero_screen.config import set_env_vars
 
