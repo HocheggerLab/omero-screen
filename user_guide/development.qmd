@@ -109,6 +109,11 @@ Don't run `cz bump` or create version tags by hand.
   `omero-screen self update`; stable installs never see it.
 - **Promote to stable:** PR `develop` → `main`, titled for the release
   (`feat(…): …`). The release workflow turns `0.11.0bN` into `0.11.0`.
+- **Docs:** the site publishes both branches: `main` at
+  `/omero-screen/`, `develop` at `/omero-screen/beta/` with a beta banner and
+  beta install commands (`scripts/docs_beta.py`). Pages deploys only from
+  `main`, so a docs change on `develop` triggers the Documentation workflow
+  on `main` (`docs-beta-trigger.yml`), which rebuilds both.
 - **Fixes on main** (stable bugs) go to `main` as usual; then merge `main`
   into `develop`. The version lines and `uv.lock` conflict: keep `develop`'s
   beta version and run `uv lock`.
