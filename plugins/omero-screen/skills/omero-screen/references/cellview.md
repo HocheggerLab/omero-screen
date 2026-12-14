@@ -87,10 +87,10 @@ cellview delete plate <id> <id> <id>
 cellview clean
 ```
 
-### Explore (Jupyter notebook launcher)
+### Explore (notebook launcher)
 
 ```bash
-# Launch a Jupyter notebook for one or more plates
+# Launch a marimo notebook (default template cellcycle) for one or more plates
 cellview explore <plate_id> [<plate_id2> ...]
 
 # Explore all plates from an experiment
@@ -99,12 +99,12 @@ cellview explore --experiment 6              # by experiment ID
 
 # Use a specific analysis template (default: cellcycle)
 cellview explore <plate_id> --template cellcycle
-cellview explore <plate_id> --template feature
+cellview explore <plate_id> --template cellcycle_jupyter  # Jupyter version; needs install.sh --notebooks
 
 # Regenerate even if notebook already exists
 cellview explore <plate_id> --fresh
 
-# Open in VS Code instead of JupyterLab
+# Open in VS Code instead of marimo/JupyterLab
 cellview explore <plate_id> --code
 
 # Skip launching napari alongside the notebook
