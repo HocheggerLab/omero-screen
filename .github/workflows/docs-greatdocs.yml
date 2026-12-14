@@ -170,17 +170,13 @@ jobs:
           name: site-beta
           path: _site
 
-  # Publishes on pushes to main, and on a manual run of this workflow (which
-  # docs-beta-trigger.yml starts on main after a push to develop). A failed
-  # beta build does not hold back the stable site.
-  deploy:
+  # Puts the beta site under /beta/ of the stable one, as the Pages artifact.
+  # A failed beta build does not hold back the stable site.
+  combine:
     if: |
       always() && needs.build.result == 'success' &&
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     needs: [build, build-beta]
     steps:
@@ -202,6 +198,17 @@ jobs:
         with:
           path: _site
 
+  # Publishes on pushes to main, and on a manual run of this workflow (which
+  # docs-beta-trigger.yml starts on main after a push to develop). Its own
+  # job: deploy-pages cannot see an artifact uploaded earlier in the same job.
+  deploy:
+    if: always() && needs.combine.result == 'success'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: combine
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
