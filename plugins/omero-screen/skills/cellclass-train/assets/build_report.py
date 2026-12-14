@@ -23,8 +23,9 @@ What it does:
   4. Copies the lab style assets (hhlab_style01.mplstyle, colors.py) into --outdir.
   5. Writes ``<name>_report.ipynb`` and, with --execute, renders the panel PDFs.
 
-Run it in the project env (needs nbformat, pandas, numpy, wandb, pillow, and
-``cellclass`` on PATH):
+Run it in the project env (needs nbformat, nbconvert and ipykernel for
+--execute, pandas, numpy, wandb, pillow, and ``cellclass`` on PATH; the
+install's ``training`` group has them):
     uv run python <skill>/assets/build_report.py DATA.npz --best DATA.npz.4.pt.best \\
         --model densenet161 --project cellclass-mydata --execute
 """
@@ -34,6 +35,7 @@ from __future__ import annotations
 import argparse
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -631,6 +633,10 @@ def main() -> None:
         print("      executing notebook ...")
         subprocess.run(
             [
+                # This interpreter's nbconvert: the installer does not put
+                # a `jupyter` command on the PATH.
+                sys.executable,
+                "-m",
                 "jupyter",
                 "nbconvert",
                 "--to",

@@ -36,9 +36,13 @@ with their cell counts.
 cellview explore 3672 3673 3674 --no-napari
 ```
 
-This opens JupyterLab with a notebook for the three plates. It sets itself
-up from the data: the conditions are the plates' siRNA column, with Scrm as
-the control. Run all cells (**Run → Run All Cells**).
+This opens a [marimo](https://marimo.io) notebook for the three plates in
+your browser; it runs all its cells as it opens. It sets itself up from the
+data: the conditions are the plates' siRNA column, with Scrm as the control.
+Change a cell and the cells that depend on it run again.
+
+The example marker plot near the end stops with a hint until you set
+`_feature` to one of your columns, e.g. `intensity_mean_H2AX_nucleus`.
 
 **Done when** the first plot shows Cyclin A2-depleted cells piling up in
 G2/M (about 60% of cells, against about 10% for Scrm), with error bars from
