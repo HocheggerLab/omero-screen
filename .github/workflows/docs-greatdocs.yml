@@ -1,7 +1,14 @@
 name: Documentation
 
 # Builds and publishes the six-site Great Docs platform documentation, and
-# owns the GitHub Pages deployment.
+# owns the GitHub Pages deployment. Two copies are published:
+#
+#   /omero-screen/        stable: main
+#   /omero-screen/beta/   beta: develop, rewritten by scripts/docs_beta.py
+#                         (banner, /beta/ URLs, beta install commands)
+#
+# Pages only deploys from main, so this workflow on main builds both. A push
+# to develop asks for a run through docs-beta-trigger.yml.
 
 on:
   push:
@@ -12,6 +19,7 @@ on:
       - "user_guide/**"
       - "cyclic_if/**"
       - "tracking/**"
+      - "walkthrough/**"
       - "assets/**"
       - "great-docs.yml"
       - "packages/**/great-docs.yml"
@@ -30,6 +38,7 @@ on:
       - "user_guide/**"
       - "cyclic_if/**"
       - "tracking/**"
+      - "walkthrough/**"
       - "assets/**"
       - "great-docs.yml"
       - "packages/**/great-docs.yml"
@@ -95,22 +104,104 @@ jobs:
           uv run --with 'great-docs==0.17.0' great-docs check-links || \
             echo "::warning::link check reported issues"
 
-      - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+      - name: Upload the stable site
+        uses: actions/upload-artifact@v4
         with:
+          name: site-stable
           path: _site
 
-  # Publishes on pushes to main, and on a manual run of this workflow.
+  # The beta site, from develop; not on pull requests.
+  build-beta:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      # Several packages call set_env_vars() at import time, which raises
+      # OSError unless a .env file exists or these four are set. The docs
+      # build never connects to OMERO — these only get it past the import.
+      ENV: development
+      USERNAME: docs-build
+      PASSWORD: docs-build
+      HOST: localhost
+      MPLBACKEND: Agg
+    steps:
+      - name: Checkout develop
+        uses: actions/checkout@v4
+        with:
+          ref: develop
+
+      - name: The beta rewrite, from this workflow's branch
+        uses: actions/checkout@v4
+        with:
+          path: _stable
+          sparse-checkout: scripts/docs_beta.py
+          sparse-checkout-cone-mode: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            **/pyproject.toml
+            **/uv.lock
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Set up Quarto
+        uses: quarto-dev/quarto-actions/setup@v2
+
+      - name: Install dependencies
+        run: uv sync --dev
+
+      - name: Make it the beta documentation
+        run: uv run --with pyyaml python _stable/scripts/docs_beta.py . && rm -rf _stable
+
+      - name: Build all six sites
+        run: ./scripts/build_docs.sh
+
+      - name: Check for broken internal links
+        run: |
+          uv run --with 'great-docs==0.17.0' great-docs check-links || \
+            echo "::warning::link check reported issues"
+
+      - name: Upload the beta site
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-beta
+          path: _site
+
+  # Publishes on pushes to main, and on a manual run of this workflow (which
+  # docs-beta-trigger.yml starts on main after a push to develop). A failed
+  # beta build does not hold back the stable site.
   deploy:
     if: |
-      (github.ref == 'refs/heads/main' && github.event_name == 'push') ||
-      github.event_name == 'workflow_dispatch'
+      always() && needs.build.result == 'success' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, build-beta]
     steps:
+      - name: Stable site
+        uses: actions/download-artifact@v4
+        with:
+          name: site-stable
+          path: _site
+
+      - name: Beta site under /beta/
+        if: needs.build-beta.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: site-beta
+          path: _site/beta
+
+      - name: Upload the Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
