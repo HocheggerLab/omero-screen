@@ -17,6 +17,10 @@
 #   OMERO_SCREEN_TRAINING  0 (or --no-training): leave out classifier training
 #                          (cellclass, Weights & Biases); default 1. An update
 #                          keeps the choice of the install it replaces.
+#   OMERO_SCREEN_NOTEBOOKS 1 (or --notebooks): add JupyterLab, for
+#                          `cellview explore` with Jupyter (.ipynb) templates;
+#                          default 0 (explore uses marimo). An update keeps
+#                          the choice of the install it replaces.
 #   OMERO_SCREEN_HEADLESS  1: no napari GUI; 0: with it. Default: headless on
 #                          a cluster (SLURM present) or with glibc < 2.34
 #                          (too old for the Qt wheels), else with the GUI. An
@@ -66,8 +70,9 @@ for arg in "$@"; do
         --no-training) OMERO_SCREEN_TRAINING=0 ;;
         --beta) OMERO_SCREEN_CHANNEL=beta ;;
         --stable) OMERO_SCREEN_CHANNEL=stable ;;
+        --notebooks) OMERO_SCREEN_NOTEBOOKS=1 ;;
         --purge) PURGE=1 ;;
-        *) die "unknown option: $arg (options: --no-training, --beta, --stable, --uninstall [--purge])" ;;
+        *) die "unknown option: $arg (options: --no-training, --notebooks, --beta, --stable, --uninstall [--purge])" ;;
     esac
 done
 [ "$PURGE" = 0 ] || [ "$UNINSTALL" = 1 ] || die "--purge goes with --uninstall"
@@ -182,6 +187,17 @@ else
 fi
 case "$CHANNEL" in stable|beta) ;; *) die "OMERO_SCREEN_CHANNEL must be stable or beta" ;; esac
 [ "$CHANNEL" = stable ] || say "Beta channel: pre-releases with features still being tested (--stable switches back)"
+
+# JupyterLab for `cellview explore` with Jupyter templates: off unless asked
+# for, or as the existing install had it.
+if [ -n "${OMERO_SCREEN_NOTEBOOKS:-}" ]; then
+    NOTEBOOKS="$OMERO_SCREEN_NOTEBOOKS"
+elif [ -f "$HOME_DIR/install.env" ] && grep -q "^INSTALLED_NOTEBOOKS=" "$HOME_DIR/install.env"; then
+    NOTEBOOKS=$(sed -n "s/^INSTALLED_NOTEBOOKS='\{0,1\}\([01]\)'\{0,1\}$/\1/p" "$HOME_DIR/install.env")
+else
+    NOTEBOOKS=0
+fi
+case "$NOTEBOOKS" in 0|1) ;; *) die "OMERO_SCREEN_NOTEBOOKS must be 0 or 1" ;; esac
 if [ "$HEADLESS" = 1 ]; then
     say "Headless install, without the napari GUI ($HEADLESS_WHY); OMERO_SCREEN_HEADLESS=0 adds it"
     COMMANDS=$(printf '%s\n' $COMMANDS | grep -vx napari | tr '\n' ' ')
@@ -193,6 +209,9 @@ if [ "$TRAINING" = 1 ]; then
     UV_GROUPS="$UV_GROUPS --group training"
 else
     say "Without classifier training (cellclass, Weights & Biases); install again without --no-training to add it"
+fi
+if [ "$NOTEBOOKS" = 1 ]; then
+    UV_GROUPS="$UV_GROUPS --group notebooks"
 fi
 
 # 1. uv (installs Python as needed)
@@ -306,6 +325,7 @@ INSTALLED_COMMANDS='$COMMANDS'
 INSTALLED_HEADLESS='$HEADLESS'
 INSTALLED_TRAINING='$TRAINING'
 INSTALLED_CHANNEL='$CHANNEL'
+INSTALLED_NOTEBOOKS='$NOTEBOOKS'
 EOF
 say "Installed $VERSION in $TARGET"
 
