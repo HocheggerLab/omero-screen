@@ -211,6 +211,8 @@ omero-screen self update --channel stable   # back to the newest stable release
 ```
 
 An install remembers its channel, so a plain `self update` stays on it.
+The beta has its own documentation, with the new features and beta install
+commands: <https://hocheggerlab.github.io/omero-screen/beta/>.
 Going back to stable from a newer beta installs an older version; your settings
 and data stay. For a paper, use and report a stable version.
 
