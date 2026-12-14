@@ -1,0 +1,93 @@
+---
+title: "1. Install"
+---
+
+You install OMERO-Screen and start an OMERO server on your own machine. The
+server runs in Docker, so nothing else on your computer changes.
+
+<!-- VIDEO: step 1 — install Docker, run the installer, open OMERO.web -->
+
+## Get Docker running
+
+::: {.panel-tabset}
+
+## macOS
+
+Install [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/)
+and start it. Wait until the whale icon in the menu bar stops animating.
+
+## Linux
+
+Install [Docker Engine](https://docs.docker.com/engine/install/) with the
+compose plugin, then let your user run it without `sudo`:
+
+```bash
+sudo usermod -aG docker $USER
+```
+
+Log out and back in for this to take effect.
+
+## Windows
+
+OMERO-Screen runs inside Linux on Windows (WSL2).
+
+1. In PowerShell as administrator, install WSL with Ubuntu, then restart:
+
+   ```powershell
+   wsl --install -d Ubuntu
+   ```
+
+2. Install [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/)
+   and start it.
+3. In Docker Desktop, open **Settings → Resources → WSL integration** and turn
+   on **Ubuntu**.
+4. Open **Ubuntu** from the Start menu. Run every command on these pages in
+   that Ubuntu window, not in PowerShell.
+
+:::
+
+Check that it works:
+
+```bash
+docker info
+```
+
+**Done when** `docker info` prints details about the server rather than an
+error.
+
+## Install OMERO-Screen with the local server
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/HocheggerLab/omero-screen/main/install.sh | sh -s -- --local-server
+```
+
+The installer downloads OMERO-Screen and its Python environment (about 2 GB),
+then starts the OMERO server and its web interface in Docker (about 1.5 GB of
+images the first time). When it finishes, open a new terminal so the
+`omero-screen` command is found, and check the installation:
+
+```bash
+omero-screen doctor
+```
+
+**Done when** `doctor` reports no failures, and you can log in to OMERO.web at
+<http://localhost:4080> with user `root`, password `omero`.
+
+::: {.callout-tip collapse="true"}
+## Already have OMERO-Screen installed?
+
+Start the local server with `omero-screen server start`. It adds a profile
+called `local` next to your existing one. Your own server stays the default,
+so add `--profile local` to the commands in this walkthrough, or switch with
+`omero-screen use local`.
+:::
+
+## If something goes wrong
+
+| Message | What to do |
+|---|---|
+| `needs Docker running` | Start Docker Desktop (or `sudo systemctl start docker` on Linux) and run the installer again. |
+| `your user may not use Docker` | Linux: `sudo usermod -aG docker $USER`, log out and in, run again. |
+| `WSL integration` | Windows: enable Ubuntu in Docker Desktop → Settings → Resources → WSL integration. |
+| `Port 4064 is in use` | Another OMERO server is running on this machine; stop it first. |
+| `omero-screen: command not found` | Open a new terminal, or run `source ~/.profile`. |

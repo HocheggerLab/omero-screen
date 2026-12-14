@@ -7,6 +7,7 @@ outage); the stub ``uv sync`` makes a ``.venv`` with a fake ``omero-screen``.
 import io
 import json
 import os
+import shutil
 import subprocess
 import tarfile
 from pathlib import Path
@@ -301,6 +302,64 @@ def test_a_bad_training_value_is_refused(fake: Path) -> None:
     result = _run(fake, OMERO_SCREEN_TRAINING="yes")
     assert result.returncode != 0
     assert "must be 0 or 1" in result.stderr
+
+
+DOCKER = """#!/bin/sh
+# Stub docker: `docker info` succeeds unless the daemon is "stopped".
+if [ "$1" = info ] && [ -f "$FAKE/docker-denied" ]; then
+    echo "permission denied while trying to connect to the Docker daemon socket" >&2
+    exit 1
+fi
+[ "$1" = info ] && [ -f "$FAKE/docker-stopped" ] && exit 1
+exit 0
+"""
+
+
+def _with_docker(fake: Path) -> None:
+    (fake / "stubs" / "docker").write_text(DOCKER)
+    (fake / "stubs" / "docker").chmod(0o755)
+
+
+def test_local_server_starts_the_server_after_installing(fake: Path) -> None:
+    _with_docker(fake)
+    result = _run(fake, "--local-server")
+    assert result.returncode == 0, result.stderr
+    log = (fake / "omero-screen.log").read_text()
+    assert "server start" in log
+    assert "setup" not in log.replace("server start", "")
+
+
+@pytest.mark.skipif(
+    shutil.which("docker", path="/usr/bin:/bin") is not None,
+    reason="docker is installed in the system path the test runs with",
+)
+def test_local_server_without_docker_stops_before_downloading(
+    fake: Path,
+) -> None:
+    result = _run(fake, "--local-server")
+    assert result.returncode != 0
+    assert "needs Docker" in result.stderr
+    assert not _home(fake).exists()
+
+
+def test_local_server_with_docker_stopped_says_start_it(fake: Path) -> None:
+    _with_docker(fake)
+    (fake / "docker-stopped").touch()
+    result = _run(fake, OMERO_SCREEN_LOCAL_SERVER="1")
+    assert result.returncode != 0
+    assert "Docker running" in result.stderr
+    assert not _home(fake).exists()
+
+
+def test_local_server_without_docker_permission_says_join_the_group(
+    fake: Path,
+) -> None:
+    _with_docker(fake)
+    (fake / "docker-denied").touch()
+    result = _run(fake, "--local-server")
+    assert result.returncode != 0
+    assert "usermod -aG docker" in result.stderr
+    assert not _home(fake).exists()
 
 
 def _with_betas(fake: Path, *tags: str) -> None:

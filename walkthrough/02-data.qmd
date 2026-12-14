@@ -1,0 +1,45 @@
+---
+title: "2. Load the data"
+---
+
+One command downloads the example plates from Zenodo and imports them into
+your OMERO server.
+
+<!-- VIDEO: step 2 — test-data and the plates in OMERO.web -->
+
+```bash
+omero-screen test-data --if
+```
+
+This downloads three plates (about 400 MB), checks each file against Zenodo's
+checksum, and imports them into a screen called **OmeroScreen demo IF**, each
+with its metadata spreadsheet attached. The screen is tagged *OmeroScreen
+demo*; CellView uses the tag as the project and the screen as the experiment
+(step 5). It ends with the plate IDs and the next command:
+
+```text
+Browse the plates at http://localhost:4080 (login root / omero):
+  Screen 'OmeroScreen demo IF'
+      3672  260508_RPEWT_Omero_siRNA_rep1
+      3673  260508_RPEWT_Omero_siRNA_rep2
+      3674  260508_RPEWT_Omero_siRNA_rep3
+Next:
+  omero-screen 3672
+  the other repeats: 3673, 3674
+```
+
+Your plate IDs will differ. Note them: every later step uses them.
+
+**Done when** OMERO.web (<http://localhost:4080>) shows the screen
+*OmeroScreen demo IF* with three plates, and each plate has a `metadata.xlsx`
+attachment in the right-hand panel.
+
+::: {.callout-note collapse="true"}
+## More about `test-data`
+
+- `omero-screen test-data` with no flag lists the datasets and their sizes.
+- Running it again is safe: plates already in the screen are skipped, and
+  downloads are reused from `~/.cache/omero-screen/test-data`.
+- `--4i` loads a cyclic-immunofluorescence plate (see
+  [4i / Cyclic IF](../cyclic-if/index.qmd)).
+:::

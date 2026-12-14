@@ -1,0 +1,50 @@
+---
+title: "8. Connect your own OMERO server"
+---
+
+To start your own research work, link OMERO-Screen to your institute's
+OMERO server as well. The local server stays; you switch between them.
+
+## Add the server
+
+```sh
+omero-screen setup --profile sussex
+```
+
+`sussex` is only our example: call the profile whatever you like (`lab`,
+`institute`, ...). Setup asks for:
+
+| Prompt | Answer |
+|---|---|
+| Site profile | `none` (unless your site is listed) |
+| OMERO server (host name) | your server's address, e.g. `omero.example.org` |
+| OMERO user name | your OMERO login |
+| OMERO password | your OMERO password (stored in a file only you can read) |
+
+It tests the login before saving. Then check everything:
+
+```sh
+omero-screen doctor --profile sussex
+```
+
+## Switch between servers
+
+```sh
+omero-screen profiles       # lists them; * marks the one in use
+omero-screen use sussex     # work on your server
+omero-screen use local      # back to the local demo server
+```
+
+For a single command, add `--profile` instead of switching, e.g.
+`omero-screen 1234 --profile sussex` or `cellview --profile local explore 3672`.
+
+Each profile keeps its own image cache and CellView database, so plates from
+the two servers never mix.
+
+::: {.callout-note}
+napari uses whichever profile is the default. Run `omero-screen use ...`
+before you start napari, or start it with `OMERO_SCREEN_PROFILE=local napari`.
+:::
+
+**Done when:** `omero-screen profiles` lists both `local` and your server, and
+`omero-screen doctor` passes for each.

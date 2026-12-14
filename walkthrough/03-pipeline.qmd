@@ -1,0 +1,47 @@
+---
+title: "3. Run the pipeline"
+---
+
+The pipeline segments every nucleus and cell with Cellpose, measures each
+cell in every channel, and uses the DAPI and EdU intensities to assign a
+cell-cycle phase. The results go back to OMERO, attached to the plate.
+
+<!-- VIDEO: step 3 — running the pipeline and the results in OMERO.web -->
+
+Run it on each of the three plates, with your own plate IDs from step 2:
+
+```bash
+omero-screen 3672
+omero-screen 3673
+omero-screen 3674
+```
+
+Each plate takes about three minutes on a laptop CPU. A progress panel shows
+the current stage: metadata, flatfield correction, segmentation, feature
+extraction, cell-cycle analysis, quality control.
+
+::: {.callout-tip}
+Keep the computer awake while the pipeline runs. If it sleeps for more than
+10 minutes, OMERO closes the session and the run stops with
+`SessionTimeoutException`; run the same command again. On macOS,
+`caffeinate -i omero-screen 3672` keeps it awake for the run.
+:::
+
+**Done when** each plate in OMERO.web has these attachments:
+
+| File | What it is |
+|---|---|
+| `final_data.csv` | One row per cell: position, shape, intensity in every channel |
+| `final_data_cc.csv` | The same, with each cell's cell-cycle phase |
+| `quality_ctr.png` | Quality control: intensity and cell count per field |
+
+The plate's `metadata.xlsx` is gone: the pipeline reads it into OMERO
+annotations (channels, cell line, siRNA per well) and removes the file.
+
+::: {.callout-note collapse="true"}
+## What each stage does
+
+See [Your first plate](../user-guide/first-plate.qmd) for the stages in
+detail, and [the pipeline guide](../user-guide/pipeline.qmd) for the options,
+such as `--stitch` to segment each well as one image.
+:::

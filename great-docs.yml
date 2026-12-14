@@ -56,9 +56,12 @@ skill:
       file: plugins/omero-screen/skills/track-review/SKILL.md
 
 sections:
+  - title: "Try OMERO-Screen"
+    dir: walkthrough
+    navbar_after: "User Guide"
   - title: "4i / Cyclic IF"
     dir: cyclic_if
-    navbar_after: "User Guide"
+    navbar_after: "Try OMERO-Screen"
   - title: "Live-cell tracking"
     dir: tracking
     navbar_after: "4i / Cyclic IF"
@@ -70,7 +73,6 @@ user_guide:
       - claude.qmd
       - agent-skills.qmd
       - first-plate.qmd
-      - try-it.qmd
       - architecture.qmd
   - section: "Running the pipeline"
     contents:

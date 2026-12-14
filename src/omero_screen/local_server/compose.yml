@@ -1,0 +1,60 @@
+# Local OMERO server for trying omero-screen and for development tests:
+# PostgreSQL, OMERO.server (port 4064) and OMERO.web (http://localhost:4080).
+#
+# Run it with `omero-screen server start|stop|status|remove`, or from a
+# checkout with scripts/manage_test_server.sh. Login: root / omero.
+#
+# The manics images are multi-arch, so they run natively on Apple silicon;
+# the official openmicroscopy images are amd64-only.
+
+# Fixed project name: containers and volumes are the same whichever folder or
+# command starts the server (omero-screen-omeroserver-1, omero-screen_omero).
+name: omero-screen
+
+services:
+  database:
+    image: "postgres:14"
+    environment:
+      POSTGRES_USER: omero
+      POSTGRES_DB: omero
+      POSTGRES_PASSWORD: omero
+    networks:
+      - omero
+    volumes:
+      - "database:/var/lib/postgresql/data"
+
+  omeroserver:
+    image: "ghcr.io/manics/omero-server-docker:ubuntu"
+    environment:
+      CONFIG_omero_db_host: database
+      CONFIG_omero_db_user: omero
+      CONFIG_omero_db_pass: omero
+      CONFIG_omero_db_name: omero
+      ROOTPASS: omero
+    networks:
+      - omero
+    ports:
+      - "4063:4063"
+      - "4064:4064"
+    volumes:
+      - "omero:/OMERO"
+    ulimits:
+      nofile:
+        soft: 8192
+        hard: 65536
+
+  omeroweb:
+    image: "ghcr.io/manics/omero-web-docker:ubuntu"
+    environment:
+      OMEROHOST: omeroserver
+    networks:
+      - omero
+    ports:
+      - "4080:4080"
+
+networks:
+  omero:
+
+volumes:
+  database:
+  omero:
