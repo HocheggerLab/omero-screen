@@ -11,9 +11,7 @@ notebook that plots the cell-cycle profile across the repeats.
 ## Import the plates
 
 ```bash
-cellview import plate 3672
-cellview import plate 3673
-cellview import plate 3674
+for id in ID1 ID2 ID3; do cellview import plate $id; done
 ```
 
 Each import shows the project (*OmeroScreen demo*) and experiment
@@ -24,7 +22,7 @@ Check what is in the database:
 
 ```bash
 cellview projects
-cellview plate 3672
+cellview plate ID1
 ```
 
 **Done when** `cellview plate` lists the two conditions (Scrm and CyclinA2)
@@ -33,7 +31,7 @@ with their cell counts.
 ## Plot the cell cycle
 
 ```bash
-cellview explore 3672 3673 3674 --no-napari
+cellview explore ID1 ID2 ID3 --no-napari
 ```
 
 This opens a [marimo](https://marimo.io) notebook for the three plates in
@@ -55,7 +53,7 @@ the three repeats.
 from cellview.api import cellview_load_data
 from omero_screen_plots import cellcycle_plot
 
-df, conditions = cellview_load_data(3672, 3673, 3674)
+df, conditions = cellview_load_data(ID1, ID2, ID3)  # your plate IDs
 fig, ax = cellcycle_plot(df, conditions=conditions)
 ```
 

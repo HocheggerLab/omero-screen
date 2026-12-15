@@ -1,5 +1,5 @@
 ---
-title: "8. Connect your own OMERO server"
+title: "7. Connect your own OMERO server"
 ---
 
 To start your own research work, link OMERO-Screen to your institute's
@@ -36,7 +36,7 @@ omero-screen use local      # back to the local demo server
 ```
 
 For a single command, add `--profile` instead of switching, e.g.
-`omero-screen 1234 --profile sussex` or `cellview --profile local explore 3672`.
+`omero-screen 1234 --profile sussex` or `cellview --profile local explore ID1`.
 
 Each profile keeps its own image cache and CellView database, so plates from
 the two servers never mix.
