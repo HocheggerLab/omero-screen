@@ -9,12 +9,38 @@ server runs in Docker, so nothing else on your computer changes.
 
 ## Get Docker running
 
+First check whether Docker is already installed:
+
+```bash
+docker --version
+```
+
+- **It prints a version:** Docker is installed. Start it (open Docker Desktop,
+  or `colima start`, or on Linux `sudo systemctl start docker`) and go on to
+  the check at the end of this section.
+- **`command not found`:** install it for your system:
+
 ::: {.panel-tabset}
 
 ## macOS
 
 Install [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/)
 and start it. Wait until the whale icon in the menu bar stops animating.
+
+::: {.callout-note collapse="true"}
+## Prefer not to use Docker Desktop? Colima
+
+[Colima](https://github.com/abiosoft/colima) runs Docker without Docker
+Desktop. With [Homebrew](https://brew.sh):
+
+```bash
+brew install colima docker docker-compose
+colima start --cpu 4 --memory 8
+```
+
+Give it at least 8 GB of memory for OMERO. We have not tested the walkthrough
+with Colima as thoroughly as with Docker Desktop.
+:::
 
 ## Linux
 
@@ -46,7 +72,7 @@ OMERO-Screen runs inside Linux on Windows (WSL2).
 
 :::
 
-Check that it works:
+Check that Docker is running:
 
 ```bash
 docker info
@@ -86,7 +112,7 @@ so add `--profile local` to the commands in this walkthrough, or switch with
 
 | Message | What to do |
 |---|---|
-| `needs Docker running` | Start Docker Desktop (or `sudo systemctl start docker` on Linux) and run the installer again. |
+| `needs Docker running` | Start Docker Desktop (or `colima start`, or `sudo systemctl start docker` on Linux) and run the installer again. |
 | `your user may not use Docker` | Linux: `sudo usermod -aG docker $USER`, log out and in, run again. |
 | `WSL integration` | Windows: enable Ubuntu in Docker Desktop → Settings → Resources → WSL integration. |
 | `Port 4064 is in use` | Another OMERO server is running on this machine; stop it first. |

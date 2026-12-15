@@ -14,11 +14,11 @@ own machine. You need no OMERO account and no data of your own.
 |---|---|---|
 | [1. Install](install.qmd) | Install OMERO-Screen and start a local OMERO server in Docker | 20–30 min, mostly downloads |
 | [2. Load the data](data.qmd) | Download the example plates from Zenodo and import them into OMERO | 2–5 min |
-| [3. Run the pipeline](pipeline.qmd) | Segment every cell, measure it, and assign its cell-cycle phase | 3 min per plate |
+| [3. Run the pipeline](pipeline.qmd) | Segment every cell, measure it, and assign its cell-cycle phase | 3–6 min per plate |
 | [4. Look at the cells](napari.qmd) | Check the segmentation in napari | 5 min |
 | [5. Make the figure](figure.qmd) | Load the three repeats into CellView and plot the cell cycle | 5 min |
-| [6. Train a classifier](cellclass.qmd) | Label cells, then train a micronucleus classifier | 20 min |
-| [7. Clean up](cleanup.qmd) | Remove the data, the server, or everything | 1 min |
+| [6. Clean up](cleanup.qmd) | Remove the data, the server, or everything | 1 min |
+| [7. Connect your own server](own-server.qmd) | Use OMERO-Screen with your institute's OMERO server | 5 min |
 
 ## The example experiment
 

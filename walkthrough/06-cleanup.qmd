@@ -1,5 +1,5 @@
 ---
-title: "7. Clean up"
+title: "6. Clean up"
 ---
 
 Remove as much as you like; each step is independent.

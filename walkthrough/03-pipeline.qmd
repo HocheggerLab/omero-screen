@@ -8,26 +8,35 @@ cell-cycle phase. The results go back to OMERO, attached to the plate.
 
 <!-- VIDEO: step 3 — running the pipeline and the results in OMERO.web -->
 
-Run it on each of the three plates, with your own plate IDs from step 2:
+Run it on all three plates, one after the other, with your plate IDs from
+step 2 in place of `ID1 ID2 ID3`:
 
 ```bash
-omero-screen 3672
-omero-screen 3673
-omero-screen 3674
+for id in ID1 ID2 ID3; do omero-screen $id; done
 ```
 
-Each plate takes about three minutes on a laptop CPU. A progress panel shows
-the current stage: metadata, flatfield correction, segmentation, feature
+Each plate takes about 3–6 minutes on a laptop CPU (about 6 on an M1
+MacBook Air), so allow 10–20 minutes for the three. A progress panel shows the
+current stage: metadata, flatfield correction, segmentation, feature
 extraction, cell-cycle analysis, quality control.
 
 ::: {.callout-tip}
 Keep the computer awake while the pipeline runs. If it sleeps for more than
 10 minutes, OMERO closes the session and the run stops with
 `SessionTimeoutException`; run the same command again. On macOS,
-`caffeinate -i omero-screen 3672` keeps it awake for the run.
+start the loop with `caffeinate -i sh -c 'for id in ID1 ID2 ID3; do omero-screen $id; done'` to keep it awake for the run.
 :::
 
-**Done when** each plate in OMERO.web has these attachments:
+## Check the results in OMERO.web
+
+Open <http://localhost:4080>, go to the screen *OmeroScreen demo IF*, and
+select each plate in turn.
+
+**Done when** each plate has, in the right-hand panel:
+
+- **Key-value annotations** with the channels (DAPI, Tub, H2AX, EdU), and on
+  each well the cell line and siRNA, read from the metadata spreadsheet;
+- these **attachments**:
 
 | File | What it is |
 |---|---|

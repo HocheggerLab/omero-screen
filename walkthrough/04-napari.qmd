@@ -12,7 +12,7 @@ napari
 ```
 
 1. Open **Plugins → Omero Screen Napari → Welldata Widget**.
-2. Enter your first plate ID, well `A1`, images `All`, and click **Enter**.
+2. Enter `ID1` (your first plate's ID), well `A1`, images `All`, and click **Enter**.
 3. Switch channels on and off in the layer list (bottom left), and toggle the
    nucleus and cell mask layers.
 4. Load well `C1` (Cyclin A2 siRNA) and compare.
