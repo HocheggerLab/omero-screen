@@ -28,7 +28,8 @@ Next:
   the other repeats: 3673, 3674
 ```
 
-Your plate IDs will differ. Note them: every later step uses them.
+Your plate IDs will differ. Note them: the later steps write them as `ID1`,
+`ID2` and `ID3` (repeats 1, 2 and 3); put your own numbers in their place.
 
 **Done when** OMERO.web (<http://localhost:4080>) shows the screen
 *OmeroScreen demo IF* with three plates, and each plate has a `metadata.xlsx`
