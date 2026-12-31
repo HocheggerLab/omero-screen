@@ -104,21 +104,27 @@ pre-commit install          # ruff, mypy and formatting run on every commit
 pytest tests/unit_tests     # the full unit suite
 ```
 
-A parallel OMERO server for integration tests runs at `127.0.0.2:4064`:
+A parallel OMERO server for integration tests runs at `127.0.0.2:4064`, with
+its own data:
 
 ```bash
-./scripts/manage_test_server.sh start|stop|status
+sudo ifconfig lo0 alias 127.0.0.2   # macOS only, once per boot
+./scripts/manage_test_server.sh start|stop|status|restart
 ```
+
+To keep the dev server (`docker-compose.yml`) running beside it, bind that one
+to a single address: `OMERO_DEV_BIND=127.0.0.1 docker compose up -d database omeroserver`.
 
 To populate it, `scripts/load_plates.sh` imports plates into a "Screens"
 project. It expects the Operetta layout, with `*/Images/Index.idx.xml` under
 each plate directory. `-x` executes the import (without it the script is a dry
 run), `-d` sets the source directory, and `-s` prompts for host, port and
-username instead of using the defaults.
+username instead of using the defaults (`root@localhost:4064`, the dev server).
+For the test server, use `-s` and enter `127.0.0.2` as the host.
 
 ```bash
 ./scripts/load_plates.sh                        # show options
-./scripts/load_plates.sh -d /path/to/plates -x  # import
+./scripts/load_plates.sh -s -d /path/to/plates -x  # import
 ```
 
 ### Versioning

@@ -51,17 +51,45 @@ A separate OMERO server for development runs in Docker on `127.0.0.2:4064`
 ```bash
 ./scripts/manage_test_server.sh start
 ./scripts/manage_test_server.sh status
-./scripts/manage_test_server.sh stop
+./scripts/manage_test_server.sh stop      # keeps the data
 ```
 
-Import Operetta screens into it with `load_plates.sh`. Nothing is imported
-without `-x`:
+`start` returns once OMERO accepts a login, or fails after 10 minutes
+(`OMERO_TEST_SERVER_TIMEOUT`, in seconds). OMERO.web is at
+<http://127.0.0.2:4080>. On macOS, add the address first, once per boot:
 
 ```bash
-./scripts/load_plates.sh -d /path/to/plates -x
+sudo ifconfig lo0 alias 127.0.0.2
 ```
 
-[Try OMERO-Screen](../walkthrough/index.qmd) walks through a full run on this server.
+There are three OMERO servers you can run in Docker. Each is its own Compose
+project with its own data:
+
+| Server | Started with | Project | Address |
+|---|---|---|---|
+| development | `docker compose up -d database omeroserver` in the checkout | `omero-screen` (the folder name) | all interfaces, or `OMERO_DEV_BIND` |
+| test | `scripts/manage_test_server.sh start` | `omero-screen-test` | `127.0.0.2` |
+| local, for [Try OMERO-Screen](../walkthrough/index.qmd) | `omero-screen server start` | `omero-screen-local` | `127.0.0.1` |
+
+A server on all interfaces also takes `127.0.0.2`, so to run the development
+and test servers together, bind the first to one address. Other machines can
+then no longer reach it:
+
+```bash
+OMERO_DEV_BIND=127.0.0.1 docker compose up -d database omeroserver
+```
+
+Set the variable every time you run `docker compose up`, or export it in your
+shell profile. The development and local servers both use `localhost:4064`, so
+run only one of them at a time.
+
+Import Operetta screens into the test server with `load_plates.sh`. Nothing is
+imported without `-x`. With `-s` it asks for the server: enter `127.0.0.2` as
+the host, because the default is `localhost`, the development server:
+
+```bash
+./scripts/load_plates.sh -s -d /path/to/plates -x
+```
 
 ## Testing the walkthrough on each platform
 
