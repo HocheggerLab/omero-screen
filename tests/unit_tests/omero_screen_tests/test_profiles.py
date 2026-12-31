@@ -114,7 +114,8 @@ def test_use_switches_the_default() -> None:
     assert settings.read_profiles().default == "local"
     listing = runner.invoke(setup_cli.cli, ["profiles"]).output
     assert "* local" in listing and "localhost" in listing
-    assert "  sussex" in listing and "ome2.hpc.sussex.ac.uk" in listing
+    assert "  sussex" in listing
+    assert "ome2.hpc.sussex.ac.uk" in listing.split()
 
 
 def test_use_refuses_an_unknown_profile() -> None:
