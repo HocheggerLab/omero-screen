@@ -64,8 +64,8 @@ class ProjectManager:
             DBError: If the plate already exists.
             StateError: If the project name is invalid.
         """
-        assert self.state.plate_id is not None
-        self._check_plate_exists(self.state.plate_id)
+        assert self.state.run_id is not None
+        self._check_plate_exists(self.state.run_id, self.state.run_column)
 
         # Optimization: If project_id is already set in state (e.g. from GUI selection),
         # we don't need to select or create it. Populating names for completeness.
@@ -125,7 +125,7 @@ class ProjectManager:
             [name],
         ).fetchone():
             self.ui.info(
-                f"Attaching data from plate {self.state.plate_id} to project '{name}' with ID {result[0]}"
+                f"Attaching data from {self.state.run_label} to project '{name}' with ID {result[0]}"
             )
             return cast(int, result[0])
         self._create_new_project(name)
@@ -174,28 +174,34 @@ class ProjectManager:
             table.add_column(col_name, justify=justify)
         return table
 
-    def _check_plate_exists(self, plate_id: int) -> None:
-        """Check if a plate exists in the database.
+    def _check_plate_exists(
+        self, plate_id: int, column: str = "plate_id"
+    ) -> None:
+        """Check if a plate (or a Dataset run) exists in the database.
 
         If it does, display information about where it's stored and raise an error.
 
         Args:
-            plate_id: The ID of the plate.
+            plate_id: The ID of the plate (or the Dataset).
+            column: ``plate_id``, or ``dataset_id`` for a Dataset run.
         """
+        if column not in ("plate_id", "dataset_id"):
+            raise ValueError(f"Not a run column: {column}")
+        noun = "Dataset" if column == "dataset_id" else "Plate"
         if result := self.db_conn.execute(
-            """
-            SELECT r.plate_id, p.project_name, e.experiment_name
+            f"""
+            SELECT r.{column}, p.project_name, e.experiment_name
             FROM repeats r
             JOIN experiments e ON r.experiment_id = e.experiment_id
             JOIN projects p ON e.project_id = p.project_id
-            WHERE r.plate_id = ?
-            """,
+            WHERE r.{column} = ?
+            """,  # noqa: S608 - column is one of two names
             [plate_id],
         ).fetchone():
             table = self._create_table(
-                "Plate Already Exists",
+                f"{noun} Already Exists",
                 [
-                    ("Plate ID", "right"),
+                    (f"{noun} ID", "right"),
                     ("Project", "left"),
                     ("Experiment", "left"),
                 ],
@@ -204,9 +210,9 @@ class ProjectManager:
 
             self._add_projects_to_table(table)
             raise DBError(
-                "Plate already exists",
+                f"{noun} already exists",
                 context={
-                    "plate_id": plate_id,
+                    column: plate_id,
                     "project": result[1],
                     "experiment": result[2],
                 },

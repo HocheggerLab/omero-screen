@@ -1,27 +1,29 @@
-"""Parse and manage metadata for OMERO plates.
+"""Parse, validate and store a run's metadata.
 
-This module provides functionality to extract and validate metadata for OMERO plates.
-It first checks for an attached Excel file on the plate. If found, metadata is parsed
-from the Excel file; otherwise, it is extracted from existing plate annotations.
+A run's metadata is a channel map (channel name -> index) and the conditions
+of each unit (well). It arrives as an Excel sheet attached to the run
+(``Sheet1``: channels, ``Sheet2``: one row per well) and is then stored as
+annotations, which later runs read instead.
 
-- Channel data is added to the plate as annotations.
-- Well data is added as key-value annotations to each well.
-- All parsed metadata is stored in a dataclass.
+The module has two layers:
 
-If no valid metadata is found, the program exits with an error.
+- Pure functions turn a sheet or stored annotations into ``channel_data`` and
+  ``well_data``, validate them, check a ``--well`` selection and look up a
+  well's conditions. They know nothing about where the metadata is stored.
+- :class:`MetadataParser` runs them against a
+  :class:`~omero_screen.backends.base.MetadataStore` (OMERO by default), and
+  applies a sheet by writing its annotations and removing the sheet.
+
+If no valid metadata is found, the run stops with an error.
 """
 
 import re
 from collections import Counter
-from typing import Any
+from collections.abc import Collection, Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
+import pandas as pd
 from loguru import logger
-from omero.gateway import BlitzGateway, FileAnnotationWrapper, PlateWrapper
-from omero_utils.attachments import (
-    delete_excel_attachment,
-    get_file_attachments,
-    parse_excel_data,
-)
 
 # Re-exported: the channel-name rules moved to omero_utils.channels (#75).
 from omero_utils.channels import (  # noqa: F401
@@ -32,24 +34,26 @@ from omero_utils.channels import (  # noqa: F401
     resolve_pip_fucci,
     strip_role_suffix,
 )
-from omero_utils.map_anns import (
-    add_map_annotations,
-    delete_map_annotations,
-    parse_annotations,
-)
 from omero_utils.message import (
     ChannelAnnotationError,
     ExcelParsingError,
     MetadataValidationError,
     PlateNotFoundError,
-    WellAnnotationError,
     log_success,
 )
 from rich.panel import Panel
 from rich.table import Table
 
+from omero_screen.backends.base import (
+    PLATE,
+    ImageMeta,
+    MetadataStore,
+    RunKind,
+)
 from omero_screen.config import get_console
-from omero_screen.constants import OmeroScreenNS
+
+if TYPE_CHECKING:
+    from omero.gateway import BlitzGateway
 
 SUCCESS_STYLE = "bold cyan"
 
@@ -181,696 +185,902 @@ def _normalize_cell_line_key(annotation: dict[str, Any]) -> dict[str, Any]:
 
 
 # --------------------Metadata Parser--------------------
-class MetadataParser:
-    """Parses and manages channel and well metadata for an OMERO plate.
+def normalise_well_position(well: str) -> str:
+    """Normalise a well position to OMERO's ``getWellPos`` form.
 
-    This class extracts metadata from an OMERO plate, either from an attached Excel file or from existing plate annotations. It validates, normalizes, and stores channel and well metadata, and provides methods to annotate the plate and its wells accordingly.
+    ``a1``, ``A01`` and `` A1 `` all become ``A1``. A string that is not a
+    row letter followed by a column number is returned stripped and
+    upper-cased, so the caller's "not on plate" check reports it as given.
+    """
+    well = well.strip().upper()
+    if match := re.fullmatch(r"([A-Z]+)0*(\d+)", well):
+        return f"{match[1]}{match[2]}"
+    return well
+
+
+# --------------------------------------------------------------------------
+# Pure layer: sheet / annotations -> channel_data, well_data; validation
+# --------------------------------------------------------------------------
+
+#: ``channel_data`` maps channel name -> index (as a string).
+ChannelData = dict[str, str]
+#: ``well_data`` maps a key to one value per unit; ``Well`` holds the unit
+#: keys, whatever the units are (well positions, or image ids of a dataset).
+WellData = dict[str, list[Any]]
+
+
+def _image_id_key(value: Any) -> str:
+    """An ``Image_ID`` cell as a unit key: ``12``, ``12.0`` and ``"12"`` → ``"12"``.
+
+    Anything else is returned as a stripped string, so the "not in the run"
+    check reports it as given.
+    """
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
+#: Sheet2 columns that locate a dataset's images by name (see
+#: :func:`parse_image_name`); the ``Group`` column labels the well-like group.
+ACQUISITION_COLUMN = "Acquisition"
+POSITION_COLUMN = "Position"
+GROUP_COLUMN = "Group"
+#: The group label's key in the conditions and the results tables.
+GROUP_KEY = "group"
+
+_POSITION_RE = re.compile(
+    r"^(?P<acq>.*?)(?:[_-]MMStack)?[_ -]Pos(?:ition)?[_ -]?(?P<pos>\d+)$",
+    re.IGNORECASE,
+)
+_IMAGE_SUFFIXES = (
+    ".ome.tiff",
+    ".ome.tif",
+    ".ome.zarr",
+    ".tiff",
+    ".tif",
+    ".nd2",
+    ".czi",
+)
+
+
+def parse_image_name(name: str) -> tuple[str, int | None]:
+    """Split an image name into its acquisition and stage position.
+
+    Micro-Manager names each position ``<acquisition>_MMStack_Pos<N>``; OMERO
+    shows a multi-position file as ``<file> [<series name>]``, and the series
+    name is what identifies the position. ``…_Pos3``, ``…_Position_3`` and
+    ``…-Pos03`` are recognised too. A name without a position is an
+    acquisition of its own, with position None.
+
+    Examples:
+        >>> parse_image_name("x_MMStack_Pos0.ome.tif [exp_02_1_MMStack_Pos1]")
+        ('exp_02_1', 1)
+        >>> parse_image_name("slide.ome.tif")
+        ('slide', None)
+    """
+    text = name.strip()
+    if (bracket := re.search(r"\[([^\]]+)\]\s*$", text)) is not None:
+        text = bracket.group(1).strip()
+    lowered = text.lower()
+    for suffix in _IMAGE_SUFFIXES:
+        if lowered.endswith(suffix):
+            text = text[: -len(suffix)]
+            break
+    if (match := _POSITION_RE.match(text)) is not None:
+        return match.group("acq"), int(match.group("pos"))
+    return text, None
+
+
+def _parse_positions(value: Any) -> set[int] | None:
+    """A ``Position`` cell as a set of positions; None (empty cell) means all.
+
+    Accepts ``3``, ``3.0``, ``"0-3"``, ``"0, 2, 5"`` and mixes (``"0-2,7"``).
+
+    Raises:
+        ExcelParsingError: If the cell is not a list of positions or ranges.
+    """
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+    if isinstance(value, int | float) and float(value).is_integer():
+        return {int(value)}
+    text = str(value).strip()
+    if not text:
+        return None
+    positions: set[int] = set()
+    for part in text.split(","):
+        part = part.strip()
+        if (rng := re.fullmatch(r"(\d+)\s*-\s*(\d+)", part)) is not None:
+            start, end = int(rng.group(1)), int(rng.group(2))
+            positions.update(range(min(start, end), max(start, end) + 1))
+        elif part.isdigit():
+            positions.add(int(part))
+        else:
+            raise ExcelParsingError(
+                f"Invalid Position {value!r}: use numbers and ranges such as "
+                "0-3 or 0,2,5",
+                logger,
+            )
+    return positions
+
+
+def _match_acquisition(value: Any, acquisitions: Collection[str]) -> str:
+    """The acquisition a Sheet2 ``Acquisition`` cell names.
+
+    The cell is the full acquisition name, or any part of it that occurs in
+    exactly one acquisition (``sampledata_02_1`` for
+    ``261211_omeroscreen_sampledata_02_1``).
+
+    Raises:
+        ExcelParsingError: If it matches no acquisition, or several.
+    """
+    text = str(value).strip()
+    if text in acquisitions:
+        return text
+    hits = sorted(a for a in acquisitions if text in a)
+    if len(hits) == 1:
+        return hits[0]
+    if not hits:
+        raise ExcelParsingError(
+            f"Acquisition {text!r} matches no image of the dataset "
+            f"(acquisitions: {', '.join(sorted(acquisitions))})",
+            logger,
+        )
+    raise ExcelParsingError(
+        f"Acquisition {text!r} matches several acquisitions "
+        f"({', '.join(hits)}); use more of the name",
+        logger,
+    )
+
+
+def _rows_by_acquisition(
+    df: pd.DataFrame, unit_names: Mapping[str, str]
+) -> pd.DataFrame:
+    """Expand an Acquisition/Position Sheet2 to one row per matched image.
+
+    Each row is a well-like group: the images of its acquisition at its
+    positions (all of them if Position is empty). The group's label is the
+    row's ``Group`` cell, else ``<acquisition part>`` or
+    ``<acquisition part>:<positions>`` as written in the sheet.
+
+    Raises:
+        ExcelParsingError: If a row matches no image, an image is matched by
+            two rows, or two rows share a group label.
+    """
+    parsed = {key: parse_image_name(name) for key, name in unit_names.items()}
+    acquisitions = {acq for acq, _ in parsed.values()}
+    owner: dict[str, int] = {}
+    labels: dict[str, int] = {}
+    rows: list[dict[str, Any]] = []
+    conditions = [
+        c
+        for c in df.columns
+        if c
+        not in (ACQUISITION_COLUMN, POSITION_COLUMN, GROUP_COLUMN, "Image")
+    ]
+    for i, (_, row) in enumerate(df.iterrows()):
+        n = i + 2  # the Excel row number, after the header
+        acq = _match_acquisition(row[ACQUISITION_COLUMN], acquisitions)
+        positions = (
+            _parse_positions(row[POSITION_COLUMN])
+            if POSITION_COLUMN in df.columns
+            else None
+        )
+        keys = [
+            key
+            for key, (a, pos) in parsed.items()
+            if a == acq and (positions is None or pos in positions)
+        ]
+        if not keys:
+            raise ExcelParsingError(
+                f"Sheet2 row {n} ({acq}, Position {row.get(POSITION_COLUMN)}) "
+                "matches no image",
+                logger,
+            )
+        group = row.get(GROUP_COLUMN)
+        if group is None or (isinstance(group, float) and pd.isna(group)):
+            group = str(row[ACQUISITION_COLUMN]).strip()
+            if positions is not None:
+                group += f":{str(row[POSITION_COLUMN]).strip()}"
+        group = str(group).strip()
+        if group in labels:
+            raise ExcelParsingError(
+                f"Sheet2 rows {labels[group]} and {n} have the same Group "
+                f"{group!r}; each row is one group",
+                logger,
+            )
+        labels[group] = n
+        for key in keys:
+            if key in owner:
+                raise ExcelParsingError(
+                    f"Image {key} ({unit_names[key]}) is matched by Sheet2 "
+                    f"rows {owner[key]} and {n}",
+                    logger,
+                )
+            owner[key] = n
+            rows.append(
+                {
+                    "Well": key,
+                    **{c: row[c] for c in conditions},
+                    GROUP_KEY: group,
+                }
+            )
+    unmatched = [k for k in unit_names if k not in owner]
+    if unmatched:
+        logger.warning(
+            f"{len(unmatched):d} image(s) match no Sheet2 row and are skipped: "
+            + ", ".join(f"{k} ({unit_names[k]})" for k in unmatched)
+        )
+    order = {key: i for i, key in enumerate(unit_names)}
+    rows.sort(key=lambda r: order[r["Well"]])
+    return pd.DataFrame(rows)
+
+
+def _with_group(df: pd.DataFrame, default: Sequence[str]) -> pd.DataFrame:
+    """``df`` with a ``group`` column: its ``Group`` cells, else ``default``."""
+    df = df.copy()
+    if GROUP_COLUMN in df.columns:
+        given = df.pop(GROUP_COLUMN)
+        df[GROUP_KEY] = [
+            d
+            if g is None or (isinstance(g, float) and pd.isna(g))
+            else str(g).strip()
+            for g, d in zip(given, default, strict=True)
+        ]
+    else:
+        df[GROUP_KEY] = list(default)
+    return df
+
+
+def _unit_key_column(
+    df: pd.DataFrame,
+    kind: RunKind,
+    unit_keys: Sequence[str] | None,
+    unit_names: Mapping[str, str] | None = None,
+) -> pd.DataFrame:
+    """Sheet2 with its key column as ``Well`` (the unit keys), whatever the kind.
+
+    A dataset's sheet locates its images in one of three ways, each giving
+    every image a well-like ``group``:
+
+    - ``Acquisition`` (and optional ``Position``): each row is a group of
+      images, matched by name (see :func:`_rows_by_acquisition`);
+    - ``Image_ID``: one row per image (an ``Image`` name column is for the
+      reader and dropped); the group is the ``Group`` cell, else the image;
+    - a single row with neither: it applies to every image, as one group
+      (``Group``, else ``all``).
+    """
+    if kind.sheet_key == "Well" and "Well" in df.columns:
+        return df
+    if kind.sheet_key != "Well" and ACQUISITION_COLUMN in df.columns:
+        if unit_names is None:
+            raise ExcelParsingError(
+                "Sheet2 has an Acquisition column, but the image names are "
+                "not available",
+                logger,
+            )
+        return _rows_by_acquisition(df, unit_names)
+    if kind.sheet_key != "Well":
+        df = df.drop(columns=["Image"], errors="ignore")
+    if kind.sheet_key in df.columns:
+        df = df.rename(columns={kind.sheet_key: "Well"})
+        df["Well"] = [_image_id_key(v) for v in df["Well"]]
+        return _with_group(df, list(df["Well"]))
+    if kind.one_row_sheet and len(df) == 1 and unit_keys is not None:
+        logger.info(
+            f"Sheet2 has one row and no {kind.sheet_key} column: its "
+            f"conditions apply to all {len(unit_keys):d} {kind.unit}s."
+        )
+        expanded = df.loc[df.index.repeat(len(unit_keys))].reset_index(
+            drop=True
+        )
+        expanded.insert(0, "Well", list(unit_keys))
+        return _with_group(expanded, ["all"] * len(unit_keys))
+    raise ExcelParsingError(
+        f"Sheet2 has no {kind.sheet_key!r} column"
+        + (
+            f" or {ACQUISITION_COLUMN!r} column (only a single-row sheet may "
+            "omit both)"
+            if kind.one_row_sheet
+            else ""
+        ),
+        logger,
+    )
+
+
+def sheet_to_metadata(
+    sheets: Mapping[str, pd.DataFrame] | None,
+    kind: RunKind = PLATE,
+    unit_keys: Sequence[str] | None = None,
+    unit_names: Mapping[str, str] | None = None,
+) -> tuple[ChannelData, WellData, list[str]]:
+    """Read the channel map and the unit conditions from a metadata sheet.
+
+    Args:
+        sheets: Sheet name -> table; ``Sheet1`` has ``Channels`` and
+            ``Index`` columns, ``Sheet2`` one row per unit (``Well`` for a
+            plate, ``Image_ID`` for a dataset; ``cell_line``, conditions).
+        kind: What the units are, which names Sheet2's key column.
+        unit_keys: All of the run's units, for a single-row dataset sheet.
+        unit_names: Unit key -> name, for a dataset sheet that locates its
+            images by ``Acquisition`` / ``Position``.
+
+    Returns:
+        ``(channel_data, well_data, empty_wells)``. ``well_data["Well"]``
+        holds the unit keys. Units whose cell line is ``Empty`` are left out
+        of ``well_data`` and listed in ``empty_wells``.
+
+    Raises:
+        ExcelParsingError: If the sheets are not exactly Sheet1 and Sheet2,
+            or a dataset's Sheet2 has no ``Image_ID`` column and more than
+            one row.
+    """
+    if not sheets or list(sheets.keys()) != ["Sheet1", "Sheet2"]:
+        raise ExcelParsingError(
+            "Invalid excel file format - expected Sheet1 and Sheet2",
+            logger,
+        )
+    channels = sheets["Sheet1"]
+    channel_data = {
+        channels["Channels"][i]: str(channels["Index"][i])
+        for i in range(len(channels["Channels"]))
+    }
+    df = _normalize_cell_line_column(
+        _unit_key_column(sheets["Sheet2"], kind, unit_keys, unit_names)
+    )
+    empty_mask = df["cell_line"].astype(str).str.strip() == "Empty"
+    empty_wells = df.loc[empty_mask, "Well"].tolist()
+    df = df[~empty_mask]
+    well_data = {str(k): v for k, v in df.to_dict(orient="list").items()}
+    return channel_data, well_data, empty_wells
+
+
+def annotations_to_well_data(
+    unit_metadata: Mapping[str, Mapping[str, Any]],
+) -> tuple[WellData, list[str]]:
+    """Collect stored per-well conditions into ``well_data``.
+
+    Args:
+        unit_metadata: Well -> its stored conditions, in plate order.
+
+    Returns:
+        ``(well_data, empty_wells)``. A well without conditions, or whose
+        cell line is ``Empty``, is left out and listed in ``empty_wells``:
+        applying a sheet writes nothing to Empty wells.
+    """
+    well_data: WellData = {"Well": []}
+    empty_wells: list[str] = []
+    for well, annotation in unit_metadata.items():
+        if not annotation:
+            empty_wells.append(well)
+            continue
+        annotation = _normalize_cell_line_key(dict(annotation))
+        if annotation.get("cell_line") == "Empty":
+            empty_wells.append(well)
+            continue
+        well_data["Well"].append(well)
+        for key, value in annotation.items():
+            well_data.setdefault(key, []).append(value)
+    return well_data, empty_wells
+
+
+def well_data_to_annotations(well_data: WellData) -> dict[str, dict[str, Any]]:
+    """Split ``well_data`` into each well's conditions (without ``Well``)."""
+    return {
+        well: {k: v[i] for k, v in well_data.items() if k != "Well"}
+        for i, well in enumerate(well_data["Well"])
+    }
+
+
+def validate_metadata_structure(
+    channel_data: Mapping[str, Any], well_data: Mapping[str, Any]
+) -> list[str]:
+    """Check that both maps are present and the channel map is str -> str."""
+    errors = []
+    if not channel_data:
+        errors.append("No channel data found")
+    if not well_data:
+        errors.append("No well data found")
+    if not isinstance(channel_data, dict) or not all(
+        isinstance(k, str) for k in channel_data
+    ):
+        errors.append("Channel data must be a dictionary with string keys")
+    if not all(isinstance(v, str) for v in channel_data.values()):
+        errors.append("Channel data must be a dictionary with string values")
+    return errors
+
+
+def validate_channel_data(
+    channel_data: Mapping[str, Any], n_image_channels: int | None = None
+) -> tuple[dict[str, str], list[str]]:
+    """Resolve the channel roles and check the channel indices.
+
+    Channel names are kept verbatim (``Hoechst``, ``H2B_RFP``): they become
+    feature column names. Indices must be integers ``0..n-1``, and below the
+    images' channel count when it is known.
+
+    Args:
+        channel_data: Channel name -> index.
+        n_image_channels: The images' channel count; None skips that check.
+
+    Returns:
+        ``(channel_roles, errors)``; the roles are empty if no nucleus
+        channel could be identified (reported as an error).
+    """
+    errors = []
+    try:
+        channel_roles = resolve_channel_roles(dict.fromkeys(channel_data, 0))
+    except ChannelAnnotationError as exc:
+        errors.append(str(exc))
+        channel_roles = {}
+
+    parsed_indices: list[int] = []
+    for ch_name, ch_idx in channel_data.items():
+        try:
+            parsed_indices.append(int(ch_idx))
+        except (ValueError, TypeError):
+            errors.append(
+                f"Channel '{ch_name}' has non-integer index '{ch_idx}'. "
+                f"Channel indices must be integers (e.g. 0, 1, 2, ...)"
+            )
+
+    if parsed_indices:
+        n_channels = len(parsed_indices)
+        actual = set(parsed_indices)
+        if actual != set(range(n_channels)):
+            errors.append(
+                f"Channel indices must be 0 to {n_channels - 1} for {n_channels} channels, "
+                f"but got {sorted(actual)}. "
+                f"Check your Excel metadata — indices should be consecutive starting from 0."
+            )
+
+    if not errors and n_image_channels is not None:
+        errors.extend(validate_channel_indices(channel_data, n_image_channels))
+    return channel_roles, errors
+
+
+def validate_channel_indices(
+    channel_data: Mapping[str, Any], n_image_channels: int
+) -> list[str]:
+    """Check that every channel index exists in the images."""
+    errors = []
+    for ch_name, ch_idx in channel_data.items():
+        idx = int(ch_idx)
+        if idx < 0 or idx >= n_image_channels:
+            errors.append(
+                f"Channel '{ch_name}' has index {idx}, but images only have "
+                f"{n_image_channels} channels (valid indices: 0-{n_image_channels - 1}). "
+                f"Check your Excel metadata."
+            )
+    return errors
+
+
+def validate_well_data(
+    well_data: Mapping[str, Any],
+    unit_keys: Collection[str],
+    empty_wells: Collection[str] = (),
+    kind: RunKind = PLATE,
+) -> list[str]:
+    """Check ``well_data``'s shape and its wells against the run's wells.
+
+    A partial layout is allowed: run wells that ``well_data`` does not list
+    are skipped like ``Empty`` wells, with a WARNING naming them so a
+    forgotten row is visible. A listed well that is not in the run, or a
+    well listed twice, is an error.
+
+    Args:
+        well_data: Key -> one value per well, including ``Well``.
+        unit_keys: All of the run's wells.
+        empty_wells: Wells marked ``Empty``; they are not expected in
+            ``well_data``.
+        kind: What the units are called in the messages (wells, images).
+    """
+    units = kind.unit.capitalize() + "s"
+    errors = []
+    if missing_keys := {"Well", "cell_line"} - well_data.keys():
+        errors.append(
+            f"Missing required keys in well data: {', '.join(sorted(missing_keys))}"
+        )
+    if non_list_keys := [
+        key for key, value in well_data.items() if not isinstance(value, list)
+    ]:
+        errors.append(
+            f"Values must be lists for all keys. Non-list values found for: {', '.join(non_list_keys)}"
+        )
+    list_lengths = {key: len(value) for key, value in well_data.items()}
+    if len(set(list_lengths.values())) > 1:
+        length_info = [
+            f"{key}: {length}" for key, length in list_lengths.items()
+        ]
+        errors.append(
+            f"All well data lists must have the same length. Found: {', '.join(length_info)}"
+        )
+    if "Well" not in well_data:
+        return errors
+
+    empty = set(empty_wells)
+    actual_wells = {w for w in unit_keys if w not in empty}
+    metadata_wells = list(well_data["Well"])
+    logger.debug(f"Actual wells: {actual_wells}")
+    logger.debug(f"Metadata wells: {set(metadata_wells)}")
+    if duplicates := {
+        w for w in metadata_wells if metadata_wells.count(w) > 1
+    }:
+        errors.append(
+            f"Duplicate {units.lower()} in metadata: "
+            f"{', '.join(sorted(duplicates))}"
+        )
+    if extra_wells := set(metadata_wells) - actual_wells:
+        errors.append(
+            f"Extra {units.lower()} in metadata: "
+            f"{', '.join(sorted(extra_wells))}"
+        )
+    if unlisted := actual_wells - set(metadata_wells):
+        logger.warning(
+            f"{units} not listed in the metadata are skipped: "
+            f"{', '.join(sorted(unlisted))}"
+        )
+    return errors
+
+
+def check_selected_wells(
+    wells: Sequence[str],
+    unit_keys: Collection[str],
+    well_data: Mapping[str, Any],
+    run_id: int,
+    kind: RunKind = PLATE,
+) -> list[str]:
+    """Normalise the units of a ``--well`` / ``--image`` run and check them.
+
+    Args:
+        wells: Well positions as given on the command line.
+        unit_keys: All of the run's wells.
+        well_data: The run's validated well metadata.
+        run_id: The run, for messages.
+        kind: What the units are (wells are normalised, ``a01`` -> ``A1``;
+            image ids are only stripped).
+
+    Returns:
+        The normalised positions (``a01`` -> ``A1``), duplicates removed,
+        in the order given.
+
+    Raises:
+        MetadataValidationError: If a well is not in the run, or has no
+            metadata (unannotated or ``Empty``).
+    """
+    normalise = (
+        normalise_well_position if kind.unit == "well" else _image_id_key
+    )
+    selected = list(dict.fromkeys(normalise(w) for w in wells))
+    option = f"--{kind.unit}"
+    units = kind.unit.capitalize() + "s"
+    if not selected:
+        raise MetadataValidationError(
+            f"No {kind.unit}s given for {option}", logger
+        )
+    on_plate = set(unit_keys)
+    errors = []
+    if missing := [w for w in selected if w not in on_plate]:
+        errors.append(
+            f"{units} not on {kind.run} {run_id}: {', '.join(missing)}"
+        )
+    if unannotated := [
+        w for w in selected if w in on_plate and w not in well_data["Well"]
+    ]:
+        errors.append(
+            f"{units} without metadata (unannotated or Empty): "
+            f"{', '.join(unannotated)}"
+        )
+    if errors:
+        raise MetadataValidationError("; ".join(errors), logger)
+    logger.info(f"{option} run on {kind.run} {run_id}: {', '.join(selected)}")
+    return selected
+
+
+def well_conditions(well_data: Mapping[str, Any], well: str) -> dict[str, Any]:
+    """A well's conditions (every key of ``well_data`` but ``Well``).
+
+    Raises:
+        ValueError: If the well is not in ``well_data``.
+    """
+    try:
+        idx = well_data["Well"].index(well)
+    except ValueError:
+        available = sorted(well_data["Well"])
+        raise ValueError(
+            f"Well '{well}' not found in metadata. "
+            f"Available wells: {available}. "
+            f"Check that the well positions in your Excel file match the plate layout."
+        ) from None
+    return {k: v[idx] for k, v in well_data.items() if k != "Well"}
+
+
+def pixel_size_from(meta: ImageMeta | None) -> float:
+    """The run's pixel size in micrometres, rounded to 0.1.
+
+    Raises:
+        MetadataValidationError: If there is no image, the size is unknown,
+            or x and y differ.
+    """
+    if meta is None:
+        raise MetadataValidationError("No images found in the run", logger)
+    if meta.pixel_size_x is None or meta.pixel_size_y is None:
+        raise MetadataValidationError(
+            "Could not determine pixel size from image", logger
+        )
+    pixel_size_x = round(meta.pixel_size_x, 1)
+    pixel_size_y = round(meta.pixel_size_y, 1)
+    logger.debug(f"Pixel size x: {pixel_size_x}, Pixel size y: {pixel_size_y}")
+    if pixel_size_x != pixel_size_y:
+        raise MetadataValidationError(
+            f"Pixel size x ({pixel_size_x}) and y ({pixel_size_y}) are not the same",
+            logger,
+        )
+    return pixel_size_x
+
+
+# --------------------------------------------------------------------------
+# MetadataParser: the pure layer run against a MetadataStore
+# --------------------------------------------------------------------------
+
+
+class MetadataParser:
+    """Load, validate and (from a sheet) store a run's metadata.
 
     Attributes:
-        conn (BlitzGateway): The OMERO connection object.
-        plate_id (int): The ID of the plate to parse.
-        excel_file (bool): Whether an Excel file was found and used for metadata.
-        channel_data (dict[str, str]): Channel metadata, mapping channel names to indices.
-            Note: during the channel-role transition, the nucleus channel is still renamed
-            to ``"DAPI"`` regardless of the user-provided name. New code should look up
-            the nucleus channel via ``channel_data[channel_roles["nucleus"]]`` instead.
-        channel_roles (dict[str, str]): Mapping of role (``"nucleus"``, ``"cell"``) to the
-            channel name in :attr:`channel_data`. Populated by :func:`resolve_channel_roles`.
-        well_data (dict[str, Any]): Well metadata, mapping annotation keys to lists of values.
-        pixel_size (float): Pixel size in micrometers, determined from the first image.
+        store: Where the metadata lives.
+        plate_id (int): The run.
+        kind (RunKind): What the run and its units are (plate of wells,
+            dataset of images); from the store.
+        excel_file (bool): Whether the metadata came from an attached sheet.
+        channel_data (dict[str, str]): Channel name -> index.
+        channel_roles (dict[str, str]): Role (``"nucleus"``, ``"cell"``) ->
+            channel name in :attr:`channel_data`
+            (see :func:`resolve_channel_roles`).
+        well_data (dict[str, Any]): Key -> one value per unit; ``Well``
+            holds the unit keys (well positions or image ids).
+        pixel_size (float): Pixel size in micrometres (first image).
+        selected_wells: Normalised units of a ``--well`` / ``--image`` run;
+            None for the whole run.
     """
 
-    def __init__(self, conn: BlitzGateway, plate_id: int):
-        """Initializes the MetadataParser with an OMERO connection and plate ID.
+    def __init__(
+        self, source: "BlitzGateway | MetadataStore", plate_id: int
+    ) -> None:
+        """Bind to a run and check that it exists.
 
         Args:
-            conn (BlitzGateway): The OMERO connection object.
-            plate_id (int): The ID of the plate to parse metadata from.
+            source: An OMERO connection (the plate's metadata on OMERO) or
+                any :class:`MetadataStore`.
+            plate_id: The run's id.
+
+        Raises:
+            PlateNotFoundError: If the run does not exist.
         """
-        self.conn: BlitzGateway = conn
+        if not isinstance(source, MetadataStore):
+            from omero_screen.backends.omero import OmeroBackend
+
+            source = OmeroBackend(source, plate_id)
+        self.store: MetadataStore = source
         self.plate_id: int = plate_id
+        self.kind: RunKind = getattr(source, "kind", PLATE)
         self._check_plate()
         self.excel_file: bool = False
-        self.channel_data: dict[str, str] = {}
+        self.channel_data: ChannelData = {}
         self.channel_roles: dict[str, str] = {}
         self.well_data: dict[str, Any] = {}
         self.pixel_size: float = 0
+        self.selected_wells: list[str] | None = None
         self._empty_well_positions: list[str] = []
 
     def _check_plate(self) -> None:
-        """Validate the OMERO plate object for the given plate ID.
-
-        Raises:
-            PlateNotFoundError: If no plate with the specified ID exists in OMERO.
-        """
-        plate = self._get_plate()
-        if plate is None:
+        try:
+            self.kind = self.store.run_info().kind
+        except KeyError:
             raise PlateNotFoundError(
-                f"A plate with id {self.plate_id} was not found!", logger
-            )
-        assert isinstance(plate, PlateWrapper)
+                f"A {self.kind.run} with id {self.plate_id} was not found!",
+                logger,
+            ) from None
         log_success(
-            SUCCESS_STYLE, f"Found plate with id {self.plate_id}", logger
+            SUCCESS_STYLE,
+            f"Found {self.kind.run} with id {self.plate_id}",
+            logger,
         )
 
-    def manage_metadata(self) -> None:
-        """Parse, validate, and apply metadata for the OMERO plate.
+    def manage_metadata(self, wells: Sequence[str] | None = None) -> None:
+        """Load, validate and, from a sheet, store the run's metadata.
 
-        This method orchestrates the metadata management workflow:
-        - Parses metadata from an attached Excel file or from plate annotations.
-        - Validates the extracted metadata.
-        - Retrieves pixel size information from the first image.
-        - If an Excel file was used, applies channel and well annotations to the plate and deletes the Excel file.
-        - Logs the outcome of the metadata management process.
+        Reads the attached sheet if there is one, else the stored
+        annotations; validates them; reads the pixel size. A sheet is then
+        written to the annotations and removed.
+
+        Args:
+            wells: Units of a ``--well`` / ``--image`` run (well positions,
+                e.g. ``["A1", "B12"]``, or image ids).
+                Such a run reads the existing annotations and writes no
+                metadata, so an attached sheet is an error: it would rewrite
+                the whole plate's metadata. Every well must be on the plate
+                and annotated (not ``Empty``). The normalised positions are
+                stored in :attr:`selected_wells`.
+
+        Raises:
+            MetadataValidationError: For a ``--well`` run on a plate with an
+                Excel file attached, or with a well that is missing or has no
+                metadata, or for invalid metadata.
         """
-        self._parse_metadata()  # checks for excel file or well data and pulls channel and well data into self.channel_data and self.well_data dictionaries
-        self._validate_metadata()
-        self._get_pixel_size()
-        if self.excel_file:  # if excel file is found, add channel and well annotations to plate and delete excel file
-            self._add_channel_annotations(self.channel_data)
-            self._add_well_annotations(self.well_data)
-            delete_excel_attachment(self.conn, self._get_plate())
+        run, unit = self.kind.run, self.kind.unit
+        sheet = self.store.load_metadata_sheet()
+        if wells is not None and sheet is not None:
+            raise MetadataValidationError(
+                f"An Excel metadata file is attached to {run} {self.plate_id}. "
+                f"A --{unit} run reads the existing {unit} annotations and "
+                "cannot apply it, because the sheet would rewrite the metadata "
+                f"of the whole {run}. Run the full {run} to apply the sheet, "
+                "or remove the Excel file.",
+                logger,
+            )
+        unit_keys = self.store.unit_keys()
+        self._load(sheet, unit_keys)
+        image_meta = self.store.first_image_meta()
+        self._validate(unit_keys, image_meta)
+        if wells is not None:
+            self.selected_wells = check_selected_wells(
+                wells, unit_keys, self.well_data, self.plate_id, self.kind
+            )
+        self.pixel_size = pixel_size_from(image_meta)
+        log_success(
+            SUCCESS_STYLE,
+            f"The images in {run} {self.plate_id} have a pixel size of {self.pixel_size} micrometers",
+            logger,
+        )
+        if self.excel_file:
+            self.store.write_run_metadata(self.channel_data)
+            self.store.write_unit_metadata(
+                well_data_to_annotations(self.well_data)
+            )
+            self.store.delete_metadata_sheet()
             log_success(
                 SUCCESS_STYLE,
-                f"Metadata parsed from Excel file and transferred to plate {self.plate_id}",
+                f"Metadata parsed from Excel file and transferred to {run} {self.plate_id}",
                 logger,
             )
         else:
             log_success(
                 SUCCESS_STYLE,
-                f"Metadata parsed from plate {self.plate_id}",
+                f"Metadata parsed from {run} {self.plate_id}",
                 logger,
             )
 
-    def _parse_metadata(self) -> None:
-        """Extract channel and well metadata from the OMERO plate.
+    def _load(
+        self,
+        sheet: Mapping[str, pd.DataFrame] | None,
+        unit_keys: Sequence[str] = (),
+    ) -> None:
+        """Fill channel_data and well_data from the sheet or the annotations.
 
-        Attempts to parse metadata from an attached Excel file. If no Excel file is found,
-        falls back to extracting metadata from existing plate and well annotations.
-        Populates self.channel_data and self.well_data with the parsed results.
+        ``unit_keys`` (all of the run's units) expand a single-row dataset
+        sheet onto every image.
 
         Raises:
-            ExcelParsingError: If there are issues parsing the Excel file.
-            ChannelAnnotationError: If there are issues with channel annotations.
-            WellAnnotationError: If there are issues with well annotations.
+            ExcelParsingError: If the sheet cannot be read.
+            ChannelAnnotationError: If there is no sheet and no channel map.
         """
-        if file_annotations := self._check_excel_file():
+        if sheet is not None:
+            self.excel_file = True
             log_success(
                 SUCCESS_STYLE,
-                f"Found Excel file attachment on plate {self.plate_id}",
+                f"Found Excel file attachment on {self.kind.run} {self.plate_id}",
                 logger,
             )
             try:
-                self.channel_data, self.well_data = self._load_data_from_excel(
-                    file_annotations
+                (
+                    self.channel_data,
+                    self.well_data,
+                    self._empty_well_positions,
+                ) = sheet_to_metadata(
+                    sheet,
+                    self.kind,
+                    list(unit_keys),
+                    self.store.unit_names()
+                    if self.kind.sheet_key != "Well"
+                    else None,
                 )
             except Exception as e:
                 raise ExcelParsingError(
                     f"Failed to parse Excel file: {str(e)}", logger
                 ) from e
-        else:
-            try:
-                self.channel_data = self._parse_channel_annotations()
-                self.well_data = self._parse_well_annotations()
-            except (ChannelAnnotationError, WellAnnotationError) as e:
-                if isinstance(e, ChannelAnnotationError):
-                    raise ChannelAnnotationError(
-                        f"Failed to parse channel annotations: {str(e)}",
-                        logger,
-                    ) from e
-                else:
-                    raise WellAnnotationError(
-                        f"Failed to parse well annotations: {str(e)}", logger
-                    ) from e
-
-    def _check_excel_file(self) -> FileAnnotationWrapper | None:
-        """Check for an Excel file attachment on the OMERO plate.
-
-        Returns:
-            FileAnnotationWrapper | None: The Excel file annotation if exactly one is found; otherwise, None.
-
-        Raises:
-            ExcelParsingError: If multiple Excel file attachments are found on the plate.
-        """
-        # Plate is already validated in __init__
-        file_annotations = get_file_attachments(self._get_plate(), ".xlsx")
-        if file_annotations and len(file_annotations) == 1:
-            self.excel_file = True
-            return file_annotations[0]
-        elif file_annotations and len(file_annotations) > 1:
-            raise ExcelParsingError(
-                "Multiple Excel files found on plate", logger
-            )
-        else:
-            return None
-
-    def _load_data_from_excel(
-        self, file_annotations: FileAnnotationWrapper
-    ) -> tuple[dict[str, str], dict[str, Any]]:
-        """Parse channel and well metadata from an attached Excel file.
-
-        Reads the provided Excel file annotation and extracts channel and well metadata
-        from the expected sheets ('Sheet1' for channels, 'Sheet2' for wells).
-
-        Args:
-            file_annotations (FileAnnotationWrapper): The Excel file annotation to parse.
-
-        Returns:
-            tuple[dict[str, str], dict[str, Any]]: A tuple containing:
-                - channel_data: Dictionary mapping channel names to indices.
-                - well_data: Dictionary mapping annotation keys to lists of values.
-
-        Raises:
-            ExcelParsingError: If the Excel file format is invalid or missing required sheets.
-        """
-        meta_data = parse_excel_data(file_annotations)
-        if not meta_data or list(meta_data.keys()) != ["Sheet1", "Sheet2"]:
-            raise ExcelParsingError(
-                "Invalid excel file format - expected Sheet1 and Sheet2",
+            return
+        channel_data = self.store.read_run_metadata()
+        if not channel_data:
+            raise ChannelAnnotationError(
+                "Failed to parse channel annotations: "
+                f"No channel annotations found on {self.kind.run}",
                 logger,
             )
-
-        channel_data = {
-            meta_data["Sheet1"]["Channels"][i]: str(
-                meta_data["Sheet1"]["Index"][i]
-            )
-            for i in range(len(meta_data["Sheet1"]["Channels"]))
-        }
-
-        df = meta_data["Sheet2"]
-
-        # Normalize cell_line column name (case-insensitive)
-        df = _normalize_cell_line_column(df)
-
-        # Separate Empty wells so they are excluded from validation and processing
-        empty_mask = df["cell_line"].astype(str).str.strip() == "Empty"
-        self._empty_well_positions = df.loc[empty_mask, "Well"].tolist()
-        df = df[~empty_mask]
-
-        well_data = {str(k): v for k, v in df.to_dict(orient="list").items()}
-
-        return channel_data, well_data
-
-    def _add_channel_annotations(self, channel_data: dict[str, str]) -> None:
-        """Replace existing channel annotations on the plate with new channel data.
-
-        Deletes any preexisting map annotations from the plate and adds the provided
-        channel metadata as new map annotations.
-
-        Args:
-            channel_data (dict[str, str]): Dictionary mapping channel names to indices to be added as annotations.
-        """
-        delete_map_annotations(
-            self.conn, self._get_plate(), ns=OmeroScreenNS.METADATA
-        )
-        add_map_annotations(
-            self.conn,
-            self._get_plate(),
-            channel_data,
-            ns=OmeroScreenNS.METADATA,
+        self.channel_data = channel_data
+        self.well_data, self._empty_well_positions = annotations_to_well_data(
+            self.store.read_unit_metadata()
         )
 
-    def _add_well_annotations(self, well_data: dict[str, Any]) -> None:
-        """Replace existing well annotations with new metadata for each well in the plate.
-
-        Iterates over all wells in the plate, deletes any preexisting map annotations,
-        and adds new annotations based on the provided well metadata.
-
-        Args:
-            well_data (dict[str, Any]): Dictionary mapping annotation keys to lists of values for each well.
-        """
-        for well in self._get_plate().listChildren():
-            delete_map_annotations(self.conn, well, ns=OmeroScreenNS.METADATA)
-            well_name = well.getWellPos()
-            try:
-                well_index = well_data["Well"].index(well_name)
-            except ValueError:
-                logger.debug(
-                    f"Well {well_name} not in metadata (may be marked as Empty), skipping annotation."
-                )
-                continue
-            well_meta_data = {
-                key: values[well_index]
-                for key, values in well_data.items()
-                if key
-                != "Well"  # Skip the Well key since we don't need it in annotations
-            }
-            add_map_annotations(
-                self.conn, well, well_meta_data, ns=OmeroScreenNS.METADATA
-            )
-
-    def _parse_channel_annotations(self) -> dict[str, str]:
-        """Extract channel annotations from the plate and return as a dictionary.
-
-        Parses map annotations from the plate and returns a dictionary mapping channel names
-        to their indices. Raises an error if no channel annotations are found.
-
-        Returns:
-            dict[str, str]: Dictionary mapping channel names to their indices.
+    def _validate(
+        self, unit_keys: Collection[str], image_meta: ImageMeta | None
+    ) -> None:
+        """Run every check; raise them together, else show the metadata.
 
         Raises:
-            ChannelAnnotationError: If no channel annotations are found on the plate.
+            MetadataValidationError: Listing every problem found.
         """
-        annotations: dict[str, str] = parse_annotations(
-            self._get_plate(), ns=OmeroScreenNS.METADATA
+        errors = validate_metadata_structure(self.channel_data, self.well_data)
+        self.channel_roles, channel_errors = validate_channel_data(
+            self.channel_data, image_meta.size_c if image_meta else None
         )
-        if len(annotations):
-            return annotations
-        else:
-            raise ChannelAnnotationError(
-                "No channel annotations found on plate", logger
+        errors.extend(channel_errors)
+        errors.extend(
+            validate_well_data(
+                self.well_data,
+                unit_keys,
+                self._empty_well_positions,
+                self.kind,
             )
-
-    def _parse_well_annotations(self) -> dict[str, Any]:
-        """Extract well annotations from the plate and return as a dictionary.
-
-        Iterates over all wells in the plate, collecting map annotations for each well.
-        Returns a dictionary where each key is an annotation key and the value is a list
-        of values for that key across all wells. Also includes a 'Well' key with the well positions.
-
-        Returns:
-            dict[str, Any]: Dictionary mapping annotation keys to lists of values for each well, including a 'Well' key for well positions.
-
-        Raises:
-            WellAnnotationError: If any well is missing annotations.
-        """
-        well_data: dict[str, list[Any]] = {"Well": []}
-
-        for well in self._get_plate().listChildren():
-            well_pos = well.getWellPos()
-
-            well_annotation = parse_annotations(
-                well, ns=OmeroScreenNS.METADATA
+        )
+        if len(errors) == 1:
+            raise MetadataValidationError(errors[0], logger)
+        if errors:
+            raise MetadataValidationError(
+                "Multiple validation errors found:\n"
+                + "\n".join(f"- {error}" for error in errors),
+                logger,
             )
-            # Wells marked Empty in the original Excel have no annotations
-            # written (see _add_well_annotations) — treat absent annotations
-            # as Empty wells and skip them.
-            if not well_annotation:
-                self._empty_well_positions.append(well_pos)
-                continue
-
-            # Normalize cell_line key (case-insensitive)
-            well_annotation = _normalize_cell_line_key(well_annotation)
-
-            # Skip Empty wells entirely — they have no experimental data
-            if well_annotation.get("cell_line") == "Empty":
-                self._empty_well_positions.append(well_pos)
-                continue
-
-            well_data["Well"].append(well_pos)
-            for key, value in well_annotation.items():
-                if key not in well_data:
-                    well_data[key] = []
-                well_data[key].append(value)
-        return well_data
-
-    def _create_two_column_table(
-        self, title: str, col1_name: str, col2_name: str
-    ) -> Table:
-        """Create and return a Rich table with two columns and a title.
-
-        Args:
-            title (str): The title of the table.
-            col1_name (str): Name of the first column.
-            col2_name (str): Name of the second column.
-
-        Returns:
-            Table: A Rich Table object with the specified columns and title.
-        """
-        table = Table(title=title)
-        table.add_column(col1_name, style="cyan")
-        table.add_column(col2_name, style="green")
-        return table
+        log_success(
+            SUCCESS_STYLE,
+            f"Metadata validation passed for {self.kind.run} {self.plate_id}",
+            logger,
+        )
+        self._display_metadata()
 
     def _display_metadata(self) -> None:
-        """Display parsed channel and well metadata using Rich tables.
-
-        Formats and prints channel and well metadata in visually appealing tables using the Rich library.
-        Channel data is shown as a two-column table, and well data is summarized with unique values and counts.
-        """
-        # Create and populate channel table
-        channel_table = self._create_two_column_table(
+        """Print the channel map and a summary of the well conditions."""
+        channel_table = _two_column_table(
             "Channel Information", "Channel Name", "Index"
         )
         for channel, index in self.channel_data.items():
             channel_table.add_row(channel, str(index))
-
-        # Create and populate well summary table
-        well_table = self._create_two_column_table(
-            "Well Data Summary", "Key", "Unique Values"
+        well_table = _two_column_table(
+            f"{self.kind.unit.capitalize()} Data Summary",
+            "Key",
+            "Unique Values",
         )
         well_table.add_column("Count", style="yellow")
-
         for key, values in self.well_data.items():
-            if key != "Well":  # Skip the Well column as it's too verbose
+            if key != "Well":
                 unique_values = Counter(values)
                 well_table.add_row(
                     key,
                     ", ".join(str(k) for k in unique_values),
                     ", ".join(str(v) for v in unique_values.values()),
                 )
-
-        # Display the tables in panels
         get_console().print(
             Panel(channel_table, title="Channel Data", border_style="cyan")
         )
         get_console().print(
-            Panel(well_table, title="Well Data Summary", border_style="cyan")
+            Panel(
+                well_table,
+                title=f"{self.kind.unit.capitalize()} Data Summary",
+                border_style="cyan",
+            )
         )
-
-    def _validate_metadata(self) -> None:
-        """Validate the structure and content of parsed metadata.
-
-        Runs a series of validation checks on channel and well metadata, collecting all errors.
-        If any validation errors are found, raises a MetadataValidationError with details.
-        Also displays the metadata if validation passes.
-
-        Raises:
-            MetadataValidationError: If any validation errors are detected in the metadata.
-        """
-        errors = []
-
-        # Collect errors from all validation steps
-        errors.extend(self._validate_metadata_structure())
-        errors.extend(self._validate_channel_data())
-        errors.extend(self._validate_well_data())
-
-        # If any errors were found, raise them all together
-        if errors:
-            if len(errors) == 1:
-                raise MetadataValidationError(
-                    errors[0],
-                    logger,
-                )
-            else:
-                raise MetadataValidationError(
-                    "Multiple validation errors found:\n"
-                    + "\n".join(f"- {error}" for error in errors),
-                    logger,
-                )
-
-        log_success(
-            SUCCESS_STYLE,
-            f"Metadata validation passed for plate {self.plate_id}",
-            logger,
-        )
-
-        self._display_metadata()
-
-    def _validate_metadata_structure(self) -> list[str]:
-        """Check the basic structure and types of the parsed metadata.
-
-        Validates that channel and well metadata are present and have the correct types.
-        Returns a list of error messages for any structural issues found.
-
-        Returns:
-            list[str]: A list of error messages. The list is empty if no errors are found.
-        """
-        errors = []
-        if not self.channel_data:
-            errors.append("No channel data found")
-        if not self.well_data:
-            errors.append("No well data found")
-
-        if not isinstance(self.channel_data, dict) or not all(
-            isinstance(k, str) for k in self.channel_data
-        ):
-            errors.append("Channel data must be a dictionary with string keys")
-        if not all(isinstance(v, str) for v in self.channel_data.values()):
-            errors.append(
-                "Channel data must be a dictionary with string values"
-            )
-
-        return errors
-
-    def _validate_channel_data(self) -> list[str]:
-        """Validate channel metadata and populate channel roles.
-
-        Resolves channel roles (``nucleus`` / ``cell``) from the user-provided
-        channel names into :attr:`channel_roles`, using :func:`resolve_channel_roles`.
-        Channel names in :attr:`channel_data` are preserved verbatim — the actual
-        fluorophore (e.g. ``"Hoechst"``, ``"H2B_RFP"``) flows through to feature
-        column names so downstream analysis is biologically truthful.
-
-        Validates that channel indices are valid integers forming a contiguous
-        sequence starting from 0.
-
-        Returns:
-            list[str]: A list of error messages. The list is empty if no errors are found.
-        """
-        errors = []
-
-        # Resolve channel roles from the user-provided names. The resolver
-        # raises ``ChannelAnnotationError`` when no nucleus channel can be
-        # identified, which we surface as a validation error.
-        try:
-            self.channel_roles = resolve_channel_roles(
-                dict.fromkeys(self.channel_data, 0)
-            )
-        except ChannelAnnotationError as exc:
-            errors.append(str(exc))
-            self.channel_roles = {}
-
-        # Validate channel indices are valid integers
-        parsed_indices: list[int] = []
-        for ch_name, ch_idx in self.channel_data.items():
-            try:
-                parsed_indices.append(int(ch_idx))
-            except (ValueError, TypeError):
-                errors.append(
-                    f"Channel '{ch_name}' has non-integer index '{ch_idx}'. "
-                    f"Channel indices must be integers (e.g. 0, 1, 2, ...)"
-                )
-
-        if parsed_indices:
-            n_channels = len(parsed_indices)
-            expected = set(range(n_channels))
-            actual = set(parsed_indices)
-            if actual != expected:
-                errors.append(
-                    f"Channel indices must be 0 to {n_channels - 1} for {n_channels} channels, "
-                    f"but got {sorted(actual)}. "
-                    f"Check your Excel metadata — indices should be consecutive starting from 0."
-                )
-
-        # Validate channel indices against actual image channels
-        if not errors:
-            errors.extend(self._validate_channel_indices_against_image())
-
-        return errors
-
-    def _validate_channel_indices_against_image(self) -> list[str]:
-        """Validate that channel indices in metadata do not exceed the actual number of channels in the images.
-
-        Returns:
-            list[str]: A list of error messages. The list is empty if no errors are found.
-        """
-        errors = []
-        try:
-            first_image = self._get_first_image()
-            actual_channel_count = first_image.getSizeC()
-            for ch_name, ch_idx in self.channel_data.items():
-                idx = int(ch_idx)
-                if idx < 0 or idx >= actual_channel_count:
-                    errors.append(
-                        f"Channel '{ch_name}' has index {idx}, but images only have "
-                        f"{actual_channel_count} channels (valid indices: 0-{actual_channel_count - 1}). "
-                        f"Check your Excel metadata."
-                    )
-        except Exception:  # noqa: BLE001
-            # Image retrieval may fail (e.g. no wells yet, or in unit tests).
-            # Channel-vs-image validation is skipped; other checks still apply.
-            logger.debug(
-                "Skipping channel index vs image validation (no image available)"
-            )
-        return errors
-
-    def _validate_well_data(self) -> list[str]:
-        """Validate the well data structure and content.
-
-        Returns:
-            list[str]: List of error messages, empty if no errors
-        """
-        errors = []
-        # Check required keys exist (cell_line is case-insensitive, already normalized)
-        required_keys = {"Well", "cell_line"}
-        if missing_keys := required_keys - self.well_data.keys():
-            errors.append(
-                f"Missing required keys in well data: {', '.join(missing_keys)}"
-            )
-
-        if non_list_keys := [
-            key
-            for key, value in self.well_data.items()
-            if not isinstance(value, list)
-        ]:
-            errors.append(
-                f"Values must be lists for all keys. Non-list values found for: {', '.join(non_list_keys)}"
-            )
-
-        # Check all lists have the same length
-        list_lengths = {
-            key: len(value) for key, value in self.well_data.items()
-        }
-        if len(set(list_lengths.values())) > 1:
-            # Create a message showing the different lengths
-            length_info = [
-                f"{key}: {length}" for key, length in list_lengths.items()
-            ]
-            errors.append(
-                f"All well data lists must have the same length. Found: {', '.join(length_info)}"
-            )
-
-        # Validate well positions match actual wells in plate
-        errors.extend(self._validate_well_positions())
-
-        return errors
-
-    def _validate_well_positions(self) -> list[str]:
-        """Check that well positions in metadata match the actual wells in the plate.
-
-        Compares the well positions listed in the metadata with those present in the plate.
-        Returns a list of error messages for any missing or extra wells.
-
-        Returns:
-            list[str]: A list of error messages. The list is empty if no errors are found.
-        """
-        errors = []
-        # Get actual well positions from the plate, excluding Empty wells
-        actual_wells = [
-            well.getWellPos()
-            for well in self._get_plate().listChildren()
-            if well.getWellPos() not in self._empty_well_positions
-        ]
-
-        # Get well positions from metadata
-        metadata_wells = self.well_data["Well"]
-
-        # Check for missing and extra wells
-        s1 = set(actual_wells)
-        logger.debug(f"Actual wells: {s1}")
-        s2 = set(metadata_wells)
-        logger.debug(f"Metadata wells: {s2}")
-        if s1 != s2:
-            missing_wells = s1 - s2
-            extra_wells = s2 - s1
-            if len(missing_wells):
-                errors.append(
-                    f"Missing wells in metadata: {', '.join(sorted(missing_wells))}"
-                )
-            if len(extra_wells):
-                errors.append(
-                    f"Extra wells in metadata: {', '.join(sorted(extra_wells))}"
-                )
-
-        # Here the plate wells and the metadata have the same well position names.
-        # The order does not matter as the dictionary list under 'Well' is used to index
-        # into the well values for each key (see method: well_conditions)
-
-        return errors
-
-    def _get_first_image(self) -> Any:
-        """Retrieve the first image from the first well of the plate.
-
-        Accesses the first well and its first well sample to obtain the associated image.
-        Raises an error if no wells or images are found.
-
-        Returns:
-            Any: The first image object from the first well.
-
-        Raises:
-            MetadataValidationError: If no wells or images are found in the plate.
-        """
-        # Get the first well
-        first_well = next(self._get_plate().listChildren(), None)
-        if not first_well:
-            raise MetadataValidationError("No wells found in plate", logger)
-
-        # Get the first well sample from the well
-        first_well_sample = next(first_well.listChildren(), None)
-        if not first_well_sample:
-            raise MetadataValidationError(
-                "No images found in first well", logger
-            )
-
-        if first_image := first_well_sample.getImage():
-            return first_image
-        else:
-            raise MetadataValidationError(
-                "Could not get image from well sample", logger
-            )
-
-    def _get_pixel_size(self) -> None:
-        """Determine the pixel size in micrometers from the first image of the first well.
-
-        Retrieves the pixel size (X and Y) from the primary pixels of the first image.
-        Validates that both pixel sizes are present and equal. Sets self.pixel_size to the value.
-
-        Raises:
-            MetadataValidationError: If pixel size information is missing, inconsistent, or cannot be determined.
-        """
-        first_image = self._get_first_image()
-
-        # Get the pixel size from the image's pixels
-        pixels = first_image.getPrimaryPixels()
-        if not pixels:
-            raise MetadataValidationError(
-                "No pixel information found in image", logger
-            )
-
-        # Get the physical size in micrometers
-        pixel_size_x = round(float(pixels.getPhysicalSizeX().getValue()), 1)
-        pixel_size_y = round(float(pixels.getPhysicalSizeY().getValue()), 1)
-        logger.debug(
-            f"Pixel size x: {pixel_size_x}, Pixel size y: {pixel_size_y}"
-        )
-        # Validate that we have valid pixel sizes
-        if pixel_size_x is None or pixel_size_y is None:
-            raise MetadataValidationError(
-                "Could not determine pixel size from image", logger
-            )
-
-        if pixel_size_x != pixel_size_y:
-            raise MetadataValidationError(
-                f"Pixel size x ({pixel_size_x}) and y ({pixel_size_y}) are not the same",
-                logger,
-            )
-
-        log_success(
-            SUCCESS_STYLE,
-            f"The images in plate {self.plate_id} have a pixel size of {pixel_size_x} micrometers",
-            logger,
-        )
-        self.pixel_size = pixel_size_x
 
     def well_conditions(self, well_id: str) -> dict[str, Any]:
-        """Get the conditions for the specified well position (e.g. A1).
-
-        See: WellWrapper.getWellPos().
-
-        Returns:
-            dict[str, Any]: Dictionary with annotations
+        """The conditions of unit ``well_id`` (e.g. well ``A1``, or an image id).
 
         Raises:
-            ValueError: If the well position is not found in the metadata.
+            ValueError: If the well is not in the metadata.
         """
-        try:
-            idx = self.well_data["Well"].index(well_id)
-        except ValueError:
-            available = sorted(self.well_data["Well"])
-            raise ValueError(
-                f"Well '{well_id}' not found in metadata. "
-                f"Available wells: {available}. "
-                f"Check that the well positions in your Excel file match the plate layout."
-            ) from None
-        return {k: v[idx] for k, v in self.well_data.items() if k != "Well"}
+        return well_conditions(self.well_data, well_id)
 
-    def _get_plate(self) -> PlateWrapper:
-        """Get a refreshed plate object from OMERO.
 
-        This method is used to obtain an updated plate after all modifications to the object.
-
-        Returns:
-            The OMERO plate object
-        """
-        return self.conn.getObject("Plate", self.plate_id)
+def _two_column_table(title: str, col1_name: str, col2_name: str) -> Table:
+    """A Rich table with two columns and a title."""
+    table = Table(title=title)
+    table.add_column(col1_name, style="cyan")
+    table.add_column(col2_name, style="green")
+    return table

@@ -276,6 +276,8 @@ def measure_corrected_well(
     from omero_screen.tracking import add_track_columns
 
     names = list(channels)
+    # The plate name is the ``experiment`` column; read it once, not per frame.
+    plate_name = well.getParent().getName()
     by_frame = {
         int(t): result.frame_map(int(t))
         for t in result.table["timepoint"].unique()
@@ -302,7 +304,9 @@ def measure_corrected_well(
             tile_w=tile_w,
         )
         props = ImageProperties(
-            well,
+            well.getWellPos(),
+            int(well.getId()),
+            plate_name,
             image,  # type: ignore[arg-type]  # duck-types Image
             metadata,
             keep_unmatched_nuclei=True,

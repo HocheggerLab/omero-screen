@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+from omero_screen.backends.base import FieldInfo, UnitInfo
 from omero_screen.image_analysis import (
     IDENTITY_FEATURES,
     MORPHOLOGY_FEATURES,
@@ -12,6 +13,10 @@ from omero_screen.image_analysis import (
     ImageProperties,
     get_cell_model,
     normalize_featureset,
+)
+from tests.unit_tests.omero_screen_tests.memory_backend import (
+    MemoryBackend,
+    make_field,
 )
 
 
@@ -226,30 +231,9 @@ class TestImageInitialization:
     """Test the Image class initialization with mocked dependencies."""
 
     @pytest.fixture
-    def mock_conn(self):
-        """Create a mock OMERO connection."""
-        conn = MagicMock()
-        return conn
-
-    @pytest.fixture
-    def mock_well(self):
-        """Create a mock OMERO well."""
-        well = MagicMock()
-        well.getWellPos.return_value = "A1"
-        well.getId.return_value = 123
-        return well
-
-    @pytest.fixture
-    def mock_image_obj(self):
-        """Create a mock OMERO image object."""
-        image = MagicMock()
-        image.getId.return_value = 456
-        image.getSizeZ.return_value = 1  # Single z-plane
-        image.getSizeX.return_value = 512
-        image.getSizeY.return_value = 512
-        image.getSizeC.return_value = 2
-        image.getSizeT.return_value = 1
-        return image
+    def field(self) -> FieldInfo:
+        """A single-plane, two-channel 512x512 field."""
+        return make_field(456, shape=(1, 1, 512, 512, 2))
 
     @pytest.fixture
     def mock_metadata(self):
@@ -274,75 +258,68 @@ class TestImageInitialization:
 
     @pytest.fixture
     def synthetic_image_data(self):
-        """Create synthetic image data (TZCYX format)."""
+        """Create synthetic image data (TZYXC format)."""
         rng = np.random.default_rng(seed=42)
-        # Create TZCYX array: 1 timepoint, 1 z-plane, 512x512, 2 channels
+        # Create TZYXC array: 1 timepoint, 1 z-plane, 512x512, 2 channels
         data = rng.uniform(100, 1000, (1, 1, 512, 512, 2)).astype(np.float32)
         return data
 
-    @patch("omero_screen.image_analysis.get_image")
-    @patch("omero_screen.image_analysis._get_segmentation_model")
-    @patch("omero_screen.image_analysis.upload_masks")
+    @pytest.fixture
+    def backend(self, field, synthetic_image_data) -> MemoryBackend:
+        """A backend holding the field's pixels and no masks."""
+        return MemoryBackend(
+            [UnitInfo("A1", 123, (field,))], {456: synthetic_image_data}
+        )
+
+    @pytest.fixture
+    def mock_segmentation(self):
+        """Cellpose replaced by a model returning empty masks."""
+        with patch(
+            "omero_screen.image_analysis._get_segmentation_model"
+        ) as mock_segmentation:
+            mock_model_instance = MagicMock()
+            mock_model_instance.eval.return_value = np.zeros(
+                (512, 512), dtype=np.uint32
+            )
+            mock_segmentation.return_value = mock_model_instance
+            yield mock_segmentation
+
     def test_image_initialization_basic(
         self,
-        mock_upload,
         mock_segmentation,
-        mock_get_image,
-        mock_conn,
-        mock_well,
-        mock_image_obj,
+        backend,
+        field,
         mock_metadata,
         flatfield_dict,
-        synthetic_image_data,
     ):
         """Test basic Image initialization without segmentation."""
-        # Setup mock returns
-        mock_get_image.return_value = (None, synthetic_image_data)
-
-        # Mock dataset to prevent segmentation from running
-        mock_dataset = MagicMock()
-        mock_dataset.listChildren.return_value = []
-        mock_conn.getObject.return_value = mock_dataset
-
-        # Mock Cellpose model
-        mock_model_instance = MagicMock()
-        mock_model_instance.eval.return_value = np.zeros(
-            (512, 512), dtype=np.uint32
-        )
-        mock_segmentation.return_value = mock_model_instance
-
-        # Create Image instance
         img = Image(
-            conn=mock_conn,
-            well=mock_well,
-            image_obj=mock_image_obj,
-            metadata=mock_metadata,
-            dataset_id=999,
-            flatfield_dict=flatfield_dict,
+            backend,
+            backend,
+            field,
+            "A1",
+            mock_metadata,
+            flatfield_dict,
         )
 
         # Verify initialization
         assert img.channels == {"DAPI": "0", "Tub": "1"}
         assert img.well_pos == "A1"
+        assert img.image_id == 456
         assert img.cell_line == "RPE-1"
         assert img.nuc_diameter == 10  # default for non-20x/40x
         assert "DAPI" in img.img_dict
         assert "Tub" in img.img_dict
+        # Pixels are read once, z-projected
+        assert backend.reads == [(456, None, None, True)]
 
-    @patch("omero_screen.image_analysis.get_image")
-    @patch("omero_screen.image_analysis._get_segmentation_model")
-    @patch("omero_screen.image_analysis.upload_masks")
     def test_image_initialization_with_40x(
         self,
-        mock_upload,
         mock_segmentation,
-        mock_get_image,
-        mock_conn,
-        mock_well,
-        mock_image_obj,
+        backend,
+        field,
         mock_metadata,
         flatfield_dict,
-        synthetic_image_data,
     ):
         """Test Image initialization with 40X magnification."""
         # Modify metadata for 40X
@@ -351,43 +328,25 @@ class TestImageInitialization:
             "condition": "control",
         }
 
-        mock_get_image.return_value = (None, synthetic_image_data)
-        mock_dataset = MagicMock()
-        mock_dataset.listChildren.return_value = []
-        mock_conn.getObject.return_value = mock_dataset
-
-        mock_model_instance = MagicMock()
-        mock_model_instance.eval.return_value = np.zeros(
-            (512, 512), dtype=np.uint32
-        )
-        mock_segmentation.return_value = mock_model_instance
-
         img = Image(
-            conn=mock_conn,
-            well=mock_well,
-            image_obj=mock_image_obj,
-            metadata=mock_metadata,
-            dataset_id=999,
-            flatfield_dict=flatfield_dict,
+            backend,
+            backend,
+            field,
+            "A1",
+            mock_metadata,
+            flatfield_dict,
         )
 
         # Verify 40X diameter
         assert img.nuc_diameter == 100
 
-    @patch("omero_screen.image_analysis.get_image")
-    @patch("omero_screen.image_analysis._get_segmentation_model")
-    @patch("omero_screen.image_analysis.upload_masks")
     def test_image_initialization_with_20x(
         self,
-        mock_upload,
         mock_segmentation,
-        mock_get_image,
-        mock_conn,
-        mock_well,
-        mock_image_obj,
+        backend,
+        field,
         mock_metadata,
         flatfield_dict,
-        synthetic_image_data,
     ):
         """Test Image initialization with 20X magnification."""
         # Modify metadata for 20X
@@ -396,40 +355,23 @@ class TestImageInitialization:
             "condition": "control",
         }
 
-        mock_get_image.return_value = (None, synthetic_image_data)
-        mock_dataset = MagicMock()
-        mock_dataset.listChildren.return_value = []
-        mock_conn.getObject.return_value = mock_dataset
-
-        mock_model_instance = MagicMock()
-        mock_model_instance.eval.return_value = np.zeros(
-            (512, 512), dtype=np.uint32
-        )
-        mock_segmentation.return_value = mock_model_instance
-
         img = Image(
-            conn=mock_conn,
-            well=mock_well,
-            image_obj=mock_image_obj,
-            metadata=mock_metadata,
-            dataset_id=999,
-            flatfield_dict=flatfield_dict,
+            backend,
+            backend,
+            field,
+            "A1",
+            mock_metadata,
+            flatfield_dict,
         )
 
         # Verify 20X diameter
         assert img.nuc_diameter == 25
 
-    @patch("omero_screen.image_analysis.get_image")
-    @patch("omero_screen.image_analysis._get_segmentation_model")
-    @patch("omero_screen.image_analysis.upload_masks")
     def test_image_flatfield_correction(
         self,
-        mock_upload,
         mock_segmentation,
-        mock_get_image,
-        mock_conn,
-        mock_well,
-        mock_image_obj,
+        backend,
+        field,
         mock_metadata,
         synthetic_image_data,
     ):
@@ -440,30 +382,23 @@ class TestImageInitialization:
             "Tub": np.ones((512, 512), dtype=np.float64),
         }
 
-        mock_get_image.return_value = (None, synthetic_image_data)
-        mock_dataset = MagicMock()
-        mock_dataset.listChildren.return_value = []
-        mock_conn.getObject.return_value = mock_dataset
-
-        mock_model_instance = MagicMock()
-        mock_model_instance.eval.return_value = np.zeros(
-            (512, 512), dtype=np.uint32
-        )
-        mock_segmentation.return_value = mock_model_instance
-
         img = Image(
-            conn=mock_conn,
-            well=mock_well,
-            image_obj=mock_image_obj,
-            metadata=mock_metadata,
-            dataset_id=999,
-            flatfield_dict=flatfield_dict_gradient,
+            backend,
+            backend,
+            field,
+            "A1",
+            mock_metadata,
+            flatfield_dict_gradient,
         )
 
         # Verify flatfield correction was applied
         assert img.img_dict["DAPI"].shape == (1, 512, 512)  # TYX format
-        # The corrected image should be different from original
-        # due to division by gradient flatfield
+        # The corrected image is the raw image divided by the flatfield
+        np.testing.assert_allclose(
+            img.img_dict["DAPI"][0],
+            synthetic_image_data[0, 0, :, :, 0]
+            / flatfield_dict_gradient["DAPI"],
+        )
 
 
 class TestImageSegmentation:
@@ -472,18 +407,7 @@ class TestImageSegmentation:
     @pytest.fixture
     def mock_setup(self):
         """Create comprehensive mock setup for segmentation tests."""
-        # Mock connection
-        conn = MagicMock()
-
-        # Mock well
-        well = MagicMock()
-        well.getWellPos.return_value = "B2"
-        well.getId.return_value = 111
-
-        # Mock image
-        image_obj = MagicMock()
-        image_obj.getId.return_value = 222
-        image_obj.getSizeZ.return_value = 1
+        field = make_field(222, shape=(1, 1, 256, 256, 1))
 
         # Mock metadata
         metadata = MagicMock()
@@ -504,29 +428,33 @@ class TestImageSegmentation:
             .astype(np.float32)
         )
 
-        # Mock dataset (no existing masks)
-        mock_dataset = MagicMock()
-        mock_dataset.listChildren.return_value = []
-        conn.getObject.return_value = mock_dataset
+        # A backend with the pixels and no existing masks
+        backend = MemoryBackend(
+            [UnitInfo("B2", 111, (field,))], {222: synthetic_data}
+        )
 
         return {
-            "conn": conn,
-            "well": well,
-            "image_obj": image_obj,
+            "backend": backend,
+            "field": field,
             "metadata": metadata,
             "flatfield_dict": flatfield_dict,
             "synthetic_data": synthetic_data,
         }
 
-    @patch("omero_screen.image_analysis.get_image")
-    @patch("omero_screen.image_analysis._get_segmentation_model")
-    @patch("omero_screen.image_analysis.upload_masks")
-    def test_nucleus_segmentation_called(
-        self, mock_upload, mock_segmentation, mock_get_image, mock_setup
-    ):
-        """Test that Cellpose is called for nucleus segmentation."""
-        mock_get_image.return_value = (None, mock_setup["synthetic_data"])
+    @staticmethod
+    def _image(mock_setup) -> Image:
+        return Image(
+            mock_setup["backend"],
+            mock_setup["backend"],
+            mock_setup["field"],
+            "B2",
+            mock_setup["metadata"],
+            mock_setup["flatfield_dict"],
+        )
 
+    @patch("omero_screen.image_analysis._get_segmentation_model")
+    def test_nucleus_segmentation_called(self, mock_segmentation, mock_setup):
+        """Test that Cellpose is called for nucleus segmentation."""
         # Create synthetic segmentation mask
         synthetic_mask = np.zeros((256, 256), dtype=np.uint32)
         # Add some "cells"
@@ -539,14 +467,7 @@ class TestImageSegmentation:
         mock_model_instance.eval.return_value = synthetic_mask
         mock_segmentation.return_value = mock_model_instance
 
-        img = Image(
-            conn=mock_setup["conn"],
-            well=mock_setup["well"],
-            image_obj=mock_setup["image_obj"],
-            metadata=mock_setup["metadata"],
-            dataset_id=333,
-            flatfield_dict=mock_setup["flatfield_dict"],
-        )
+        img = self._image(mock_setup)
 
         # Verify Cellpose was called
         assert mock_segmentation.called
@@ -556,11 +477,9 @@ class TestImageSegmentation:
         assert img.n_mask is not None
         assert img.n_mask.shape == (1, 256, 256)  # TYX format
 
-    @patch("omero_screen.image_analysis.get_image")
     @patch("omero_screen.image_analysis._get_segmentation_model")
-    @patch("omero_screen.image_analysis.upload_masks")
     def test_cell_segmentation_with_tubulin(
-        self, mock_upload, mock_segmentation, mock_get_image, mock_setup
+        self, mock_segmentation, mock_setup
     ):
         """Test that cell segmentation is called when Tub channel exists."""
         # Modify metadata to include Tub channel
@@ -577,7 +496,8 @@ class TestImageSegmentation:
             .uniform(100, 1000, (1, 1, 256, 256, 2))
             .astype(np.float32)
         )
-        mock_get_image.return_value = (None, synthetic_data_2ch)
+        mock_setup["field"] = make_field(222, shape=(1, 1, 256, 256, 2))
+        mock_setup["backend"].pixels[222] = synthetic_data_2ch
 
         # Create synthetic masks
         nuc_mask = np.zeros((256, 256), dtype=np.uint32)
@@ -598,14 +518,7 @@ class TestImageSegmentation:
         ]
         mock_segmentation.return_value = mock_model_instance
 
-        img = Image(
-            conn=mock_setup["conn"],
-            well=mock_setup["well"],
-            image_obj=mock_setup["image_obj"],
-            metadata=mock_setup["metadata"],
-            dataset_id=333,
-            flatfield_dict=mock_setup["flatfield_dict"],
-        )
+        img = self._image(mock_setup)
 
         # Verify both segmentations were performed
         assert mock_model_instance.eval.call_count == 2
@@ -615,43 +528,21 @@ class TestImageSegmentation:
         assert img.c_mask is not None
         assert img.cyto_mask is not None
 
-    @patch("omero_screen.image_analysis.get_image")
+        # Both masks were stored, as a (T, Z, Y, X, 2) array
+        stored = mock_setup["backend"].field_masks[222]
+        assert stored.shape == (1, 1, 256, 256, 2)
+
     @patch("omero_screen.image_analysis._get_segmentation_model")
-    @patch("omero_screen.image_analysis.upload_masks")
     def test_segmentation_with_existing_masks(
-        self, mock_upload, mock_segmentation, mock_get_image, mock_setup
+        self, mock_segmentation, mock_setup
     ):
         """Test that existing masks are loaded instead of re-segmenting."""
         # Create existing mask data
         existing_mask_data = np.zeros((1, 1, 256, 256, 1), dtype=np.uint32)
         existing_mask_data[0, 0, 50:150, 50:150, 0] = 1  # One cell
+        mock_setup["backend"].field_masks[222] = existing_mask_data
 
-        # Mock existing mask image
-        mock_mask_image = MagicMock()
-        mock_mask_image.getName.return_value = "222_segmentation"
-        mock_mask_image.getId.return_value = 999
-
-        mock_dataset = MagicMock()
-        mock_dataset.listChildren.return_value = [mock_mask_image]
-        mock_setup["conn"].getObject.return_value = mock_dataset
-
-        # Setup get_image to return different data for original vs mask
-        def get_image_side_effect(conn, image_id, **kwargs):
-            if image_id == 222:  # Original image
-                return (None, mock_setup["synthetic_data"])
-            elif image_id == 999:  # Mask image
-                return (None, existing_mask_data)
-
-        mock_get_image.side_effect = get_image_side_effect
-
-        img = Image(
-            conn=mock_setup["conn"],
-            well=mock_setup["well"],
-            image_obj=mock_setup["image_obj"],
-            metadata=mock_setup["metadata"],
-            dataset_id=333,
-            flatfield_dict=mock_setup["flatfield_dict"],
-        )
+        img = self._image(mock_setup)
 
         # Verify Cellpose was NOT called (masks already existed)
         assert not mock_segmentation.called
@@ -660,36 +551,26 @@ class TestImageSegmentation:
         assert img.n_mask is not None
         assert np.max(img.n_mask) == 1  # The cell we created
 
-    @patch("omero_screen.image_analysis.get_image")
-    @patch("omero_screen.image_analysis._get_segmentation_model")
-    @patch("omero_screen.image_analysis.upload_masks")
-    def test_segmentation_uploads_masks(
-        self, mock_upload, mock_segmentation, mock_get_image, mock_setup
-    ):
-        """Test that newly created masks are uploaded to OMERO."""
-        mock_get_image.return_value = (None, mock_setup["synthetic_data"])
+        # Stored masks are left as they are (nothing saved again)
+        assert mock_setup["backend"].field_masks[222] is existing_mask_data
 
+    @patch("omero_screen.image_analysis._get_segmentation_model")
+    def test_segmentation_uploads_masks(self, mock_segmentation, mock_setup):
+        """Test that newly created masks are stored."""
+        mask = np.zeros((256, 256), dtype=np.uint32)
+        mask[10:20, 10:20] = 1
         mock_model_instance = MagicMock()
-        mock_model_instance.eval.return_value = np.zeros(
-            (256, 256), dtype=np.uint32
-        )
+        mock_model_instance.eval.return_value = mask
         mock_segmentation.return_value = mock_model_instance
 
-        Image(
-            conn=mock_setup["conn"],
-            well=mock_setup["well"],
-            image_obj=mock_setup["image_obj"],
-            metadata=mock_setup["metadata"],
-            dataset_id=333,
-            flatfield_dict=mock_setup["flatfield_dict"],
-        )
+        img = self._image(mock_setup)
 
-        # Verify upload_masks was called
-        assert mock_upload.called
-        # Check that it was called with the correct arguments
-        call_args = mock_upload.call_args
-        assert call_args[0][0] == mock_setup["conn"]
-        assert call_args[0][1] == 333  # dataset_id
+        # Verify the masks were saved for this field (nucleus only)
+        stored = mock_setup["backend"].field_masks
+        assert set(stored) == {222}
+        assert stored[222].shape == (1, 1, 256, 256, 1)
+        np.testing.assert_array_equal(stored[222][:, 0, :, :, 0], img.n_mask)
+        assert mock_setup["backend"].stitched_masks == {}
 
 
 class TestImageUtilityMethods:
@@ -766,21 +647,10 @@ class TestImageUtilityMethods:
 class TestMultiTimepoint:
     """Test Image class with multi-timepoint data."""
 
-    @patch("omero_screen.image_analysis.get_image")
     @patch("omero_screen.image_analysis._get_segmentation_model")
-    @patch("omero_screen.image_analysis.upload_masks")
-    def test_multi_timepoint_segmentation(
-        self, mock_upload, mock_segmentation, mock_get_image
-    ):
+    def test_multi_timepoint_segmentation(self, mock_segmentation):
         """Test segmentation with multiple timepoints."""
-        # Setup mocks
-        conn = MagicMock()
-        well = MagicMock()
-        well.getWellPos.return_value = "C3"
-
-        image_obj = MagicMock()
-        image_obj.getId.return_value = 555
-        image_obj.getSizeZ.return_value = 1
+        field = make_field(555, shape=(3, 1, 128, 128, 1))
 
         metadata = MagicMock()
         metadata.channel_data = {"DAPI": "0"}
@@ -798,12 +668,9 @@ class TestMultiTimepoint:
             .uniform(100, 1000, (3, 1, 128, 128, 1))
             .astype(np.float32)
         )
-
-        mock_get_image.return_value = (None, synthetic_data)
-
-        mock_dataset = MagicMock()
-        mock_dataset.listChildren.return_value = []
-        conn.getObject.return_value = mock_dataset
+        backend = MemoryBackend(
+            [UnitInfo("C3", 1, (field,))], {555: synthetic_data}
+        )
 
         # Mock Cellpose to return different masks for each timepoint
         mock_model_instance = MagicMock()
@@ -819,20 +686,14 @@ class TestMultiTimepoint:
         mock_model_instance.eval.side_effect = segmentation_eval_side_effect
         mock_segmentation.return_value = mock_model_instance
 
-        img = Image(
-            conn=conn,
-            well=well,
-            image_obj=image_obj,
-            metadata=metadata,
-            dataset_id=444,
-            flatfield_dict=flatfield_dict,
-        )
+        img = Image(backend, backend, field, "C3", metadata, flatfield_dict)
 
         # Verify segmentation was called for each timepoint
         assert mock_model_instance.eval.call_count == 3
 
         # Verify mask has correct shape (T, Y, X)
         assert img.n_mask.shape == (3, 128, 128)
+        assert backend.field_masks[555].shape == (3, 1, 128, 128, 1)
 
 
 class TestTimelapseNucleusCellLink:

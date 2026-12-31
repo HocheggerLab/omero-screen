@@ -8,27 +8,10 @@ import pytest
 from omero_utils.message import ChannelAnnotationError
 
 from omero_screen.metadata_parser import (
-    MetadataParser,
     resolve_channel_roles,
     strip_role_suffix,
+    validate_channel_data,
 )
-
-
-def _make_parser(channel_data: dict[str, str]) -> MetadataParser:
-    """Construct a MetadataParser bypassing __init__ for isolated validation tests."""
-    parser = object.__new__(MetadataParser)
-    parser.channel_data = dict(channel_data)
-    parser.channel_roles = {}
-    parser.plate_id = 0  # used by error messages
-    return parser
-
-
-def _filter_non_image_errors(errors: list[str]) -> list[str]:
-    """Drop image-validation errors which require an OMERO connection."""
-    return [
-        e for e in errors
-        if "image" not in e.lower() and "plate" not in e.lower()
-    ]
 
 
 class TestResolveChannelRoles:
@@ -102,22 +85,20 @@ class TestResolveChannelRoles:
 
     def test_duplicate_nucleus_raises(self):
         with pytest.raises(
-            ChannelAnnotationError, match="Multiple channels resolve to role 'nucleus'"
+            ChannelAnnotationError,
+            match="Multiple channels resolve to role 'nucleus'",
         ):
             resolve_channel_roles({"DAPI": 0, "Hoechst": 1})
 
     def test_duplicate_cell_raises(self):
         with pytest.raises(
-            ChannelAnnotationError, match="Multiple channels resolve to role 'cell'"
+            ChannelAnnotationError,
+            match="Multiple channels resolve to role 'cell'",
         ):
-            resolve_channel_roles(
-                {"DAPI": 0, "Tub": 1, "CellMask_cell": 2}
-            )
+            resolve_channel_roles({"DAPI": 0, "Tub": 1, "CellMask_cell": 2})
 
     def test_suffix_overrides_alias_collision(self):
-        roles = resolve_channel_roles(
-            {"DAPI_nucleus": 0, "Tub": 1}
-        )
+        roles = resolve_channel_roles({"DAPI_nucleus": 0, "Tub": 1})
         assert roles["nucleus"] == "DAPI_nucleus"
 
     def test_nucleus_only_segmentation(self):
@@ -155,57 +136,62 @@ class TestStripRoleSuffix:
 
 
 class TestMetadataParserChannelRoles:
-    """Integration of resolve_channel_roles into MetadataParser._validate_channel_data.
+    """Integration of resolve_channel_roles into validate_channel_data.
 
-    Post-refactor: channel_data is preserved verbatim — no DAPI rename. The actual
-    fluorophore name flows through to feature columns; channel_roles records which
-    name plays which role.
+    channel_data is preserved verbatim — no DAPI rename. The actual
+    fluorophore name flows through to feature columns; channel_roles records
+    which name plays which role.
     """
 
     def test_hoechst_preserved_with_nucleus_role(self):
-        parser = _make_parser({"Hoechst": "0", "Tub": "1", "EdU": "2"})
-        errors = parser._validate_channel_data()
-        assert _filter_non_image_errors(errors) == []
-        assert parser.channel_data == {"Hoechst": "0", "Tub": "1", "EdU": "2"}
-        assert parser.channel_roles == {"nucleus": "Hoechst", "cell": "Tub"}
+        """Hoechst is kept verbatim and plays the nucleus role."""
+        channel_data = {"Hoechst": "0", "Tub": "1", "EdU": "2"}
+        channel_roles, errors = validate_channel_data(channel_data)
+        assert errors == []
+        assert channel_data == {"Hoechst": "0", "Tub": "1", "EdU": "2"}
+        assert channel_roles == {"nucleus": "Hoechst", "cell": "Tub"}
 
     def test_dapi_user_name_preserved(self):
-        parser = _make_parser({"DAPI": "0", "Tub": "1"})
-        errors = parser._validate_channel_data()
-        assert _filter_non_image_errors(errors) == []
-        assert parser.channel_data == {"DAPI": "0", "Tub": "1"}
-        assert parser.channel_roles == {"nucleus": "DAPI", "cell": "Tub"}
+        """DAPI is kept as the user wrote it."""
+        channel_data = {"DAPI": "0", "Tub": "1"}
+        channel_roles, errors = validate_channel_data(channel_data)
+        assert errors == []
+        assert channel_data == {"DAPI": "0", "Tub": "1"}
+        assert channel_roles == {"nucleus": "DAPI", "cell": "Tub"}
 
     def test_h2b_rfp_preserved(self):
-        parser = _make_parser({"H2B_RFP": "0", "Tub": "1"})
-        errors = parser._validate_channel_data()
-        assert _filter_non_image_errors(errors) == []
-        assert parser.channel_data == {"H2B_RFP": "0", "Tub": "1"}
-        assert parser.channel_roles == {"nucleus": "H2B_RFP", "cell": "Tub"}
+        """H2B_RFP is kept verbatim and plays the nucleus role."""
+        channel_data = {"H2B_RFP": "0", "Tub": "1"}
+        channel_roles, errors = validate_channel_data(channel_data)
+        assert errors == []
+        assert channel_data == {"H2B_RFP": "0", "Tub": "1"}
+        assert channel_roles == {"nucleus": "H2B_RFP", "cell": "Tub"}
 
     def test_suffix_marked_channel_populates_role(self):
-        parser = _make_parser({"Hoechst_nucleus": "0", "CellMask_cell": "1"})
-        errors = parser._validate_channel_data()
-        assert _filter_non_image_errors(errors) == []
-        assert "Hoechst_nucleus" in parser.channel_data
-        assert parser.channel_roles == {
+        """Role suffixes assign the nucleus and cell roles."""
+        channel_data = {"Hoechst_nucleus": "0", "CellMask_cell": "1"}
+        channel_roles, errors = validate_channel_data(channel_data)
+        assert errors == []
+        assert "Hoechst_nucleus" in channel_data
+        assert channel_roles == {
             "nucleus": "Hoechst_nucleus",
             "cell": "CellMask_cell",
         }
 
     def test_nucleus_only_segmentation(self):
-        parser = _make_parser({"DAPI": "0", "EdU": "1"})
-        errors = parser._validate_channel_data()
-        assert _filter_non_image_errors(errors) == []
-        assert parser.channel_roles == {"nucleus": "DAPI"}
-        assert "cell" not in parser.channel_roles
+        """Without a cell channel only the nucleus role is set."""
+        channel_roles, errors = validate_channel_data(
+            {"DAPI": "0", "EdU": "1"}
+        )
+        assert errors == []
+        assert channel_roles == {"nucleus": "DAPI"}
+        assert "cell" not in channel_roles
 
     def test_missing_nucleus_reports_error_and_empty_roles(self):
-        parser = _make_parser({"GFP": "0", "RFP": "1"})
-        errors = parser._validate_channel_data()
-        non_image_errors = _filter_non_image_errors(errors)
-        assert any("nucleus" in e.lower() for e in non_image_errors)
-        assert parser.channel_roles == {}
+        """No nucleus channel: an error and no roles."""
+        channel_roles, errors = validate_channel_data({"GFP": "0", "RFP": "1"})
+        assert any("nucleus" in e.lower() for e in errors)
+        assert channel_roles == {}
 
 
 class TestFeatureChannelToken:
@@ -262,7 +248,10 @@ class TestClassifierNucleiFallback:
 
         from omero_screen.image_classifier import _resolve_nucleus_fallback
 
-        image_data = {"Hoechst": np.zeros((1, 4, 4)), "EdU": np.ones((1, 4, 4))}
+        image_data = {
+            "Hoechst": np.zeros((1, 4, 4)),
+            "EdU": np.ones((1, 4, 4)),
+        }
         resolved = _resolve_nucleus_fallback("DAPI", image_data)
         assert resolved is not None
         assert resolved.shape == (1, 4, 4)
@@ -306,6 +295,7 @@ class TestNapariRoleBasedColors:
 
     def _color_map(self, channel_names: list[str]) -> dict[str, str]:
         import sys
+
         pkg = "/Users/hh65/code/omero-screen/packages/omero-screen-napari/src"
         if pkg not in sys.path:
             sys.path.insert(0, pkg)
@@ -326,9 +316,7 @@ class TestNapariRoleBasedColors:
         assert colors["CellMask_cell"] == "green"
 
     def test_suffix_marked_plate(self):
-        colors = self._color_map(
-            ["H2B_RFP_nucleus", "Phalloidin_cell", "p21"]
-        )
+        colors = self._color_map(["H2B_RFP_nucleus", "Phalloidin_cell", "p21"])
         assert colors["H2B_RFP_nucleus"] == "blue"
         assert colors["Phalloidin_cell"] == "green"
         assert "p21" not in colors

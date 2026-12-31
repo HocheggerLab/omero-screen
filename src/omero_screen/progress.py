@@ -42,12 +42,22 @@ class ScreenProgress:
     Shares the same Rich console as the logger (if configured).
 
     Args:
-        plate_id: OMERO plate ID shown in the panel header.
-        n_wells: Total number of non-empty wells to process.
+        plate_id: OMERO ID of the run (plate or dataset) shown in the header.
+        n_wells: Total number of non-empty units (wells) to process.
+        run: The run's noun in the header (``plate``, ``dataset``).
+        unit: The unit's noun (``well``, ``image``) for the bar and rate.
     """
 
-    def __init__(self, plate_id: int, n_wells: int) -> None:  # noqa: D107
+    def __init__(  # noqa: D107
+        self,
+        plate_id: int,
+        n_wells: int,
+        run: str = "plate",
+        unit: str = "well",
+    ) -> None:
         self._plate_id = plate_id
+        self._run = run
+        self._unit = unit
         self._n_wells = n_wells
         self._wells_done = 0
         self._current_well = ""
@@ -60,14 +70,16 @@ class ScreenProgress:
 
         # Two Progress objects: one for wells, one for images in current well
         self._well_progress = Progress(
-            TextColumn("[bold cyan]Wells   [/]"),
+            TextColumn(f"[bold cyan]{unit.capitalize() + 's':<8}[/]"),
             BarColumn(bar_width=30),
             MofNCompleteColumn(),
             TextColumn("  "),
             TimeElapsedColumn(),
         )
         self._img_progress = Progress(
-            TextColumn("[bold green]Images  [/]"),
+            TextColumn(
+                f"[bold green]{'Images' if unit == 'well' else 'Fields':<8}[/]"
+            ),
             BarColumn(bar_width=30),
             MofNCompleteColumn(),
             TextColumn("  [dim]{task.description}[/]"),
@@ -161,7 +173,7 @@ class ScreenProgress:
         if elapsed < 1 or self._wells_done == 0:
             return "—"
         rate = self._wells_done / elapsed * 60  # wells per minute
-        return f"{rate:.1f} wells/min"
+        return f"{rate:.1f} {self._unit}s/min"
 
     def _render(self) -> Panel:
         grid = Table.grid(padding=(0, 1))
@@ -182,7 +194,9 @@ class ScreenProgress:
 
         return Panel(
             grid,
-            title=f"[bold]OMERO-Screen[/]  plate [cyan]{self._plate_id}[/]",
+            title=(
+                f"[bold]OMERO-Screen[/]  {self._run} [cyan]{self._plate_id}[/]"
+            ),
             border_style="bright_blue",
             padding=(0, 1),
         )

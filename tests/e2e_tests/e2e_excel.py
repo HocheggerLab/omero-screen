@@ -60,7 +60,7 @@ def missing_plate(
     assert plate_id  # the e2erun has to pass a plate id here!
 
     parser = MetadataParser(conn, plate_id)
-    parser._parse_metadata()
+    parser._load(parser.store.load_metadata_sheet())
 
     # Return result for inspection/assertion instead of just printing
     result = {"well_data": parser.well_data}

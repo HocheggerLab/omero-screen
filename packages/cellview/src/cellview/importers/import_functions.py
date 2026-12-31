@@ -64,6 +64,7 @@ def import_data(
                 "csv_path",
                 "df",
                 "plate_id",
+                "dataset_id",
                 "project_name",
                 "experiment_name",
                 "project_id",
@@ -86,9 +87,12 @@ def import_data(
         create_new_repeat(conn, state_for_importers)
         import_conditions(conn, state_for_importers)
         import_measurements(conn, state_for_importers)
-        assert state.plate_id is not None
+        assert state.run_id is not None
 
-        display_plate_summary(state.plate_id, conn)
+        if state.dataset_id is None:
+            display_plate_summary(state.run_id, conn)
+        else:
+            display_plate_summary(state.run_id, conn, "dataset_id")
 
         # Commit if everything worked
         # Commit if everything worked

@@ -4,7 +4,7 @@ This module provides a class for managing repeat selection and creation operatio
 """
 
 import io
-from typing import Optional, cast
+from typing import Any, Optional, cast
 
 import duckdb
 from loguru import logger
@@ -45,7 +45,7 @@ class RepeatsManager:
 
     def _fetch_existing_repeats(
         self,
-    ) -> list[tuple[int, int, int, str, str, str, str, str, str, str]]:
+    ) -> list[tuple[Any, ...]]:
         """Fetch all existing repeats for the current experiment from the database."""
         if not self.state.experiment_id:
             raise StateError(
@@ -57,17 +57,15 @@ class RepeatsManager:
             result = self.db_conn.execute(
                 """
                 SELECT repeat_id, experiment_id, plate_id, date, lab_member,
-                       channel_0, channel_1, channel_2, channel_3, nucleus_channel
+                       channel_0, channel_1, channel_2, channel_3, nucleus_channel,
+                       dataset_id
                 FROM repeats
                 WHERE experiment_id = ?
                 ORDER BY repeat_id
                 """,
                 [self.state.experiment_id],
             ).fetchall()
-            return cast(
-                list[tuple[int, int, int, str, str, str, str, str, str, str]],
-                result,
-            )
+            return result
         except duckdb.Error as err:
             raise DBError(
                 "Failed to fetch repeats from database",
@@ -79,26 +77,27 @@ class RepeatsManager:
 
     def _check_plate_duplicate(
         self,
-        repeats: list[tuple[int, int, int, str, str, str, str, str, str, str]],
+        repeats: list[tuple[Any, ...]],
     ) -> None:
         """Check if the current plate_id already exists in the database and raise an error if it does.
 
         Args:
             repeats: A list of tuples containing the repeat ID, experiment ID,
-                plate ID, date, lab member, channel 0–3, and nucleus_channel.
+                plate ID, date, lab member, channel 0–3, nucleus_channel and
+                dataset ID.
         """
-        for (
-            _,
-            _,
-            plate_id,
-            *_,
-        ) in repeats:  # Skip repeat_id and experiment_id to get plate_id
-            if plate_id == self.state.plate_id:
+        # Plates are matched by plate_id, Dataset runs by dataset_id (the
+        # last column): the two id spaces overlap.
+        column = 2 if self.state.dataset_id is None else -1
+        for repeat in repeats:
+            if repeat[column] == self.state.run_id:
                 raise DataError(
-                    "Duplicate Plate ID Found!",
+                    "Duplicate Plate ID Found!"
+                    if self.state.dataset_id is None
+                    else "Duplicate Dataset ID Found!",
                     context={
-                        "plate_id": self.state.plate_id,
-                        "message": "This plate ID already exists in the database for this experiment.",
+                        self.state.run_column: self.state.run_id,
+                        "message": f"This {self.state.run_label} already exists in the database for this experiment.",
                         "help": "Please check the table above for existing entries and try again with a different plate ID.",
                     },
                 )
@@ -167,8 +166,8 @@ class RepeatsManager:
                 """
                 INSERT INTO repeats (experiment_id, plate_id, date, lab_member,
                                      channel_0, channel_1, channel_2, channel_3,
-                                     nucleus_channel, stitch_mode)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                     nucleus_channel, stitch_mode, dataset_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     self.state.experiment_id,
@@ -181,6 +180,7 @@ class RepeatsManager:
                     self.state.channel_3,
                     nucleus_channel,
                     stitch_mode,
+                    self.state.dataset_id,
                 ),
             )
             result = self.db_conn.execute(
@@ -211,7 +211,7 @@ class RepeatsManager:
         Raises:
             DataError: If the plate ID is not provided.
         """
-        if not self.state.plate_id:
+        if not self.state.run_id:
             if self.state.df is not None:
                 buf = io.StringIO()
                 self.state.df.info(buf=buf)

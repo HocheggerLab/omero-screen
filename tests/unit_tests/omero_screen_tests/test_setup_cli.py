@@ -169,8 +169,9 @@ def test_version_flags() -> None:
     """``--version`` works on the pipeline and cellclass CLIs (#26)."""
     from importlib.metadata import version
 
-    from bin.run_omero_screen import cli as pipeline
     from cellclass.cli import cli as cellclass
+
+    from bin.run_omero_screen import cli as pipeline
 
     runner = CliRunner()
     out = runner.invoke(pipeline, ["--version"])

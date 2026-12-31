@@ -13,11 +13,19 @@ single canvas-wide segmentation and so carry globally unique label ids.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import pandas as pd
 
+from omero_screen.backends.base import UnitInfo
 from omero_screen.loops import _reuse_stitched_masks
+from tests.unit_tests.omero_screen_tests.memory_backend import (
+    MemoryBackend,
+    make_field,
+)
 
 MODULE = "omero_screen.loops"
 
@@ -31,27 +39,26 @@ def _offsets(n: int, side: int = 8) -> np.ndarray:
     return np.array([[i * side, 0] for i in range(n)], dtype=np.int_)
 
 
-def _well() -> MagicMock:
-    well = MagicMock()
-    well.getWellPos.return_value = "A1"
-    return well
+def _store(
+    nuclei: list[np.ndarray] | None = None,
+    cells: Sequence[np.ndarray | None] | None = None,
+    n: int = 2,
+) -> tuple[MemoryBackend, UnitInfo]:
+    """A well of ``n`` fields; stitched tiles stored if ``nuclei`` given."""
+    unit = UnitInfo(
+        "A1", 1, tuple(make_field(9 + i, index=i) for i in range(n))
+    )
+    store = MemoryBackend([unit])
+    for i, n_mask in enumerate(nuclei or []):
+        c_mask = None if cells is None else cells[i]
+        store.save_field_masks(unit.fields[i], n_mask, c_mask, stitched=True)
+    return store, unit
 
 
 def test_reuse_recomposes_stored_masks() -> None:
     """The happy path: stored tiles come back as one canvas mask."""
-    with (
-        patch(
-            f"{MODULE}.resolve_stitched_mask_ids",
-            return_value=([1, 2], [9, 8]),
-        ),
-        patch(
-            f"{MODULE}.fetch_stitched_field_masks_trange",
-            return_value=(_tiles(2), [None, None]),
-        ),
-    ):
-        result = _reuse_stitched_masks(
-            MagicMock(), _well(), [0, 1], _offsets(2)
-        )
+    store, unit = _store(_tiles(2))
+    result = _reuse_stitched_masks(store, unit, [0, 1], _offsets(2))
     assert result is not None
     n_mask, c_mask = result
     assert n_mask.shape == (1, 8, 16)
@@ -60,14 +67,8 @@ def test_reuse_recomposes_stored_masks() -> None:
 
 def test_no_stored_masks_falls_back_to_segmentation() -> None:
     """A plate never segmented in stitched mode returns None, not an error."""
-    with patch(
-        f"{MODULE}.resolve_stitched_mask_ids",
-        side_effect=KeyError("no Stitched_Segmentation_Mask"),
-    ):
-        assert (
-            _reuse_stitched_masks(MagicMock(), _well(), [0, 1], _offsets(2))
-            is None
-        )
+    store, unit = _store()
+    assert _reuse_stitched_masks(store, unit, [0, 1], _offsets(2)) is None
 
 
 def test_empty_stored_masks_are_rejected() -> None:
@@ -78,55 +79,20 @@ def test_empty_stored_masks_are_rejected() -> None:
     carry the empty well into a fresh set of measurements, so the well is
     re-segmented instead.
     """
-    with (
-        patch(
-            f"{MODULE}.resolve_stitched_mask_ids",
-            return_value=([1, 2], [9, 8]),
-        ),
-        patch(
-            f"{MODULE}.fetch_stitched_field_masks_trange",
-            return_value=(_tiles(2, fill=0), [None, None]),
-        ),
-    ):
-        assert (
-            _reuse_stitched_masks(MagicMock(), _well(), [0, 1], _offsets(2))
-            is None
-        )
+    store, unit = _store(_tiles(2, fill=0))
+    assert _reuse_stitched_masks(store, unit, [0, 1], _offsets(2)) is None
 
 
 def test_partial_cell_mask_coverage_is_rejected() -> None:
     """Mixed coverage is ambiguous, so fall back rather than guess."""
-    with (
-        patch(
-            f"{MODULE}.resolve_stitched_mask_ids",
-            return_value=([1, 2], [9, 8]),
-        ),
-        patch(
-            f"{MODULE}.fetch_stitched_field_masks_trange",
-            return_value=(_tiles(2), [_tiles(1)[0], None]),
-        ),
-    ):
-        assert (
-            _reuse_stitched_masks(MagicMock(), _well(), [0, 1], _offsets(2))
-            is None
-        )
+    store, unit = _store(_tiles(2), [_tiles(1)[0], None])
+    assert _reuse_stitched_masks(store, unit, [0, 1], _offsets(2)) is None
 
 
 def test_cell_masks_are_recomposed_when_present() -> None:
     """A two-channel run reuses nucleus and cell masks together."""
-    with (
-        patch(
-            f"{MODULE}.resolve_stitched_mask_ids",
-            return_value=([1, 2], [9, 8]),
-        ),
-        patch(
-            f"{MODULE}.fetch_stitched_field_masks_trange",
-            return_value=(_tiles(2), _tiles(2, fill=5)),
-        ),
-    ):
-        result = _reuse_stitched_masks(
-            MagicMock(), _well(), [0, 1], _offsets(2)
-        )
+    store, unit = _store(_tiles(2), _tiles(2, fill=5))
+    result = _reuse_stitched_masks(store, unit, [0, 1], _offsets(2))
     assert result is not None
     n_mask, c_mask = result
     assert c_mask is not None
@@ -135,19 +101,66 @@ def test_cell_masks_are_recomposed_when_present() -> None:
 
 def test_download_failure_falls_back_rather_than_aborting() -> None:
     """Reuse is an optimisation; any problem reading it must not kill the run."""
-    with (
-        patch(
-            f"{MODULE}.resolve_stitched_mask_ids",
-            return_value=([1, 2], [9, 8]),
-        ),
-        patch(
-            f"{MODULE}.fetch_stitched_field_masks_trange",
-            side_effect=RuntimeError("OMERO went away"),
-        ),
+    store, unit = _store(_tiles(2))
+    with patch.object(
+        store,
+        "load_stitched_masks",
+        side_effect=RuntimeError("OMERO went away"),
     ):
-        assert (
-            _reuse_stitched_masks(MagicMock(), _well(), [0, 1], _offsets(2))
-            is None
+        assert _reuse_stitched_masks(store, unit, [0, 1], _offsets(2)) is None
+
+
+def _plate_loop_backend() -> MemoryBackend:
+    """A plate of wells A1 and A2, each field with stored masks."""
+    units = [
+        UnitInfo("A1", 1, (make_field(11), make_field(12, index=1))),
+        UnitInfo("A2", 2, (make_field(21),)),
+    ]
+    backend = MemoryBackend(units)
+    for unit in units:
+        for field in unit.fields:
+            backend.save_field_masks(
+                field, np.ones((1, 4, 4), dtype=np.uint8), None
+            )
+            backend.save_field_masks(
+                field, np.ones((1, 4, 4), dtype=np.uint8), None, stitched=True
+            )
+    return backend
+
+
+def _run_plate_loop(
+    backend: MemoryBackend,
+    calls: list[str],
+    wells: list[str] | None = None,
+    **kwargs: Any,
+) -> None:
+    """Drive plate_loop on ``backend``; record mask deletion and processing."""
+    delete = backend.delete_masks
+
+    def record_delete(image_ids: Any = None) -> None:
+        calls.append("delete")
+        delete(image_ids)
+
+    def record_process(*a: Any, **k: Any) -> tuple[pd.DataFrame, ...]:
+        calls.append("process")
+        return (pd.DataFrame(),) * 3
+
+    with (
+        patch(f"{MODULE}.MetadataParser") as meta,
+        patch(f"{MODULE}.OmeroBackend", return_value=backend),
+        patch(f"{MODULE}.get_cell_model", return_value="cyto3"),
+        patch(f"{MODULE}.flatfieldcorr", return_value={}),
+        patch(f"{MODULE}._print_device_info"),
+        patch(f"{MODULE}._create_classifiers", return_value=None),
+        patch.object(backend, "delete_masks", side_effect=record_delete),
+        patch(f"{MODULE}.process_wells", side_effect=record_process),
+    ):
+        from omero_screen.loops import plate_loop
+
+        meta.return_value.well_data = {"cell_line": ["RPE"]}
+        meta.return_value.selected_wells = wells
+        plate_loop(
+            MagicMock(), 1, segmentation_mode=True, wells=wells, **kwargs
         )
 
 
@@ -158,53 +171,31 @@ def test_delete_existing_clears_masks_before_the_run() -> None:
     lookup would still find the old masks and the flag would be a no-op.
     """
     calls: list[str] = []
-    with (
-        patch(f"{MODULE}.MetadataParser") as meta,
-        patch(f"{MODULE}.PlateDataset") as plate_ds,
-        patch(f"{MODULE}.get_cell_model", return_value="cyto3"),
-        patch(f"{MODULE}.flatfieldcorr", return_value={}),
-        patch(f"{MODULE}._print_device_info"),
-        patch(
-            f"{MODULE}.delete_masks",
-            side_effect=lambda *a, **k: calls.append("delete"),
-        ),
-        patch(
-            f"{MODULE}.process_wells",
-            side_effect=lambda *a, **k: (
-                calls.append("process"),
-                (__import__("pandas").DataFrame(),) * 3,
-            )[1],
-        ),
-    ):
-        from omero_screen.loops import plate_loop
-
-        meta.return_value.well_data = {"cell_line": ["RPE"]}
-        plate_ds.return_value.dataset_id = 7
-        plate_loop(
-            MagicMock(), 1, segmentation_mode=True, delete_existing=True
-        )
+    backend = _plate_loop_backend()
+    _run_plate_loop(backend, calls, delete_existing=True)
 
     assert calls == ["delete", "process"]
+    assert backend.field_masks == {}
+    assert backend.stitched_masks == {}
+
+
+def test_delete_existing_on_a_well_run_clears_only_those_wells() -> None:
+    """``--delete --well A1`` removes the masks of A1's fields only."""
+    calls: list[str] = []
+    backend = _plate_loop_backend()
+    _run_plate_loop(backend, calls, wells=["A1"], delete_existing=True)
+
+    assert calls == ["delete", "process"]
+    assert set(backend.field_masks) == {21}
+    assert set(backend.stitched_masks) == {21}
 
 
 def test_no_delete_flag_leaves_masks_alone() -> None:
     """The default must never destroy data."""
-    with (
-        patch(f"{MODULE}.MetadataParser") as meta,
-        patch(f"{MODULE}.PlateDataset") as plate_ds,
-        patch(f"{MODULE}.get_cell_model", return_value="cyto3"),
-        patch(f"{MODULE}.flatfieldcorr", return_value={}),
-        patch(f"{MODULE}._print_device_info"),
-        patch(f"{MODULE}.delete_masks") as delete,
-        patch(
-            f"{MODULE}.process_wells",
-            return_value=(__import__("pandas").DataFrame(),) * 3,
-        ),
-    ):
-        from omero_screen.loops import plate_loop
+    calls: list[str] = []
+    backend = _plate_loop_backend()
+    _run_plate_loop(backend, calls)
 
-        meta.return_value.well_data = {"cell_line": ["RPE"]}
-        plate_ds.return_value.dataset_id = 7
-        plate_loop(MagicMock(), 1, segmentation_mode=True)
-
-    delete.assert_not_called()
+    assert calls == ["process"]
+    assert set(backend.field_masks) == {11, 12, 21}
+    assert set(backend.stitched_masks) == {11, 12, 21}

@@ -562,7 +562,10 @@ def del_conditions(db: CellViewDB, conn: duckdb.DuckDBPyConnection) -> None:
 
 
 def del_measurements_by_plate_id(
-    db: CellViewDB, conn: duckdb.DuckDBPyConnection, plate_id: int
+    db: CellViewDB,
+    conn: duckdb.DuckDBPyConnection,
+    plate_id: int,
+    column: str = "plate_id",
 ) -> int:
     """Delete all measurements associated with a specific plate_id.
 
@@ -570,20 +573,24 @@ def del_measurements_by_plate_id(
         db: The CellViewDB instance
         conn: The database connection
         plate_id: The ID of the plate whose measurements should be deleted
+        column: ``plate_id``, or ``dataset_id`` for a Dataset run
 
     Returns:
         int: The number of measurements deleted
 
     """
+    if column not in ("plate_id", "dataset_id"):
+        raise ValueError(f"Not a run column: {column}")
+    noun = "Dataset" if column == "dataset_id" else "Plate"
     # First count the measurements to be deleted
     result = conn.execute(
-        """
+        f"""
         SELECT COUNT(*)
         FROM measurements m
         JOIN conditions c ON m.condition_id = c.condition_id
         JOIN repeats r ON c.repeat_id = r.repeat_id
-        WHERE r.plate_id = ?
-    """,
+        WHERE r.{column} = ?
+    """,  # noqa: S608 - column is one of two names
         [plate_id],
     ).fetchone()
 
@@ -592,27 +599,27 @@ def del_measurements_by_plate_id(
     if count > 0:
         # Delete the measurements
         conn.execute(
-            """
+            f"""
             DELETE FROM measurements
             WHERE condition_id IN (
                 SELECT c.condition_id
                 FROM conditions c
                 JOIN repeats r ON c.repeat_id = r.repeat_id
-                WHERE r.plate_id = ?
+                WHERE r.{column} = ?
             )
-        """,
+        """,  # noqa: S608 - column is one of two names
             [plate_id],
         )
         # We don't commit here, let the caller handle it or let it auto-commit
         # clean_up_db(db, conn) # Removed recursive call to avoid transaction issues
         ui.header(
-            f"Plate {plate_id} Successfully Deleted",
+            f"{noun} {plate_id} Successfully Deleted",
         )
         ui.success(
-            f"Deleted {count} measurements as well as all associated data for plate {plate_id}"
+            f"Deleted {count} measurements as well as all associated data for {noun.lower()} {plate_id}"
         )
     else:
-        ui.info(f"No measurements found for plate {plate_id}")
+        ui.info(f"No measurements found for {noun.lower()} {plate_id}")
 
     return count
 

@@ -30,6 +30,15 @@ from omero_screen.constants import OmeroScreenNS
 
 SUCCESS_STYLE = "bold cyan"
 
+#: Project holding the analysis datasets of plates.
+SCREENS_PROJECT = "Screens"
+#: Suffix of the project parallel to a Dataset run's own project.
+PARALLEL_PROJECT_SUFFIX = "_omero-screen"
+#: Project for Dataset runs whose Dataset is in no project or in several.
+ORPHAN_DATASETS_PROJECT = "omero-screen datasets"
+#: Key, on a Dataset run's analysis dataset, of the source Dataset's id.
+SOURCE_KEY = "Source Dataset"
+
 
 class PlateDataset:
     """Manages the creation and retrieval of OMERO datasets associated with screening plates.
@@ -39,9 +48,16 @@ class PlateDataset:
     If the dataset does not exist, it will be created and linked to the project.
     The class also provides access to the dataset's ID for further operations.
 
+    A Dataset run gets its own analysis dataset ``<dataset name>_masks`` in a
+    project parallel to the Dataset's own, ``<project name>_omero-screen``
+    (``omero-screen datasets`` if the Dataset is in no project or several). It
+    carries a ``Source Dataset`` annotation, which identifies it when two
+    source Datasets share a name.
+
     Args:
         conn (BlitzGateway): An active OMERO connection.
-        plate_id (int): The unique identifier of the plate.
+        plate_id (int): The unique identifier of the plate (or dataset).
+        object_type: The run's OMERO type, ``Plate`` or ``Dataset``.
 
     Attributes:
         conn (BlitzGateway): The OMERO connection used for operations.
@@ -52,16 +68,54 @@ class PlateDataset:
         PlateDataError: If the plate is missing, or multiple datasets are found with the same name.
     """
 
-    def __init__(self, conn: BlitzGateway, plate_id: int):
+    def __init__(
+        self, conn: BlitzGateway, plate_id: int, object_type: str = "Plate"
+    ):
         """Initialize the PlateDataset instance.
 
         Args:
             conn (BlitzGateway): The OMERO connection.
-            plate_id (int): The ID of the plate.
+            plate_id (int): The ID of the plate (or dataset).
+            object_type: The run's OMERO type, ``Plate`` or ``Dataset``.
         """
         self.conn = conn
         self.plate_id = plate_id
+        self.object_type = object_type
         self.dataset_id = self._create_dataset()
+
+    @property
+    def dataset_name(self) -> str:
+        """The analysis dataset's name.
+
+        ``<plate_id>`` for a plate; ``<dataset name>_masks`` for a Dataset run.
+        """
+        if self.object_type == "Plate":
+            return str(self.plate_id)
+        return f"{self._run_object().getName()}_masks"
+
+    @property
+    def project_name(self) -> str:
+        """The project holding the analysis dataset.
+
+        ``Screens`` for plates. A Dataset run's analysis dataset goes to a
+        project parallel to the Dataset's own, ``<project name>_omero-screen``;
+        a Dataset in no project, or in several, uses ``omero-screen datasets``.
+        """
+        if self.object_type == "Plate":
+            return SCREENS_PROJECT
+        parents = list(self._run_object().listParents())
+        if len(parents) == 1:
+            return f"{parents[0].getName()}{PARALLEL_PROJECT_SUFFIX}"
+        return ORPHAN_DATASETS_PROJECT
+
+    def _run_object(self) -> BlitzObjectWrapper:
+        """The plate (or Dataset) being processed."""
+        run = self.conn.getObject(self.object_type, self.plate_id)
+        if run is None:
+            raise PlateDataError(
+                f"{self.object_type} missing: '{self.plate_id}'", logger
+            )
+        return run
 
     def _create_dataset(self) -> int:
         """Create a new dataset or return the ID of an existing one.
@@ -81,12 +135,7 @@ class PlateDataset:
             PlateDataError: If the plate is missing, or multiple datasets are
                 found with the same name.
         """
-        plate = self.conn.getObject("Plate", self.plate_id)
-        if plate is None:
-            raise PlateDataError(
-                f"Plate missing: '{self.plate_id}'",
-                logger,
-            )
+        plate = self._run_object()
 
         # Trust the cached annotation only if it still resolves to a real
         # dataset; a dangling ID is treated as "not annotated".
@@ -97,7 +146,7 @@ class PlateDataset:
             )
             return dataset_id
 
-        project_id = self._ensure_screens_project()
+        project_id = self._ensure_project(self.project_name)
         dataset_id = self._find_or_create_dataset(project_id)
         self._write_dataset_annotation(dataset_id)
         return dataset_id
@@ -121,24 +170,24 @@ class PlateDataset:
         if self.conn.getObject("Dataset", dataset_id) is not None:
             return dataset_id
         logger.warning(
-            f"Plate {self.plate_id} is annotated with dataset {dataset_id} which no longer exists; recreating the dataset."
+            f"{self.object_type} {self.plate_id} is annotated with dataset {dataset_id} which no longer exists; recreating the dataset."
         )
         return None
 
-    def _ensure_screens_project(self) -> int:
-        """Return the 'Screens' project ID for the current user, creating it if needed."""
+    def _ensure_project(self, name: str) -> int:
+        """Return the user's project ``name``, creating it if needed."""
         owner_id = self.conn.getUser().getId()
         projects = list(
             self.conn.getObjects(
                 "Project",
                 opts={"owner": owner_id},
-                attributes={"name": "Screens"},
+                attributes={"name": name},
             )
         )
         if len(projects) == 0:
-            logger.debug("Creating Screens project")
+            logger.debug(f"Creating project {name}")
             obj = ProjectI()
-            obj.setName(rstring("Screens"))
+            obj.setName(rstring(name))
             project_id = (
                 self.conn.getUpdateService()
                 .saveAndReturnObject(obj)
@@ -147,22 +196,26 @@ class PlateDataset:
             )
         else:
             project_id = projects[0].getId()
-        logger.debug(f"Using Screens project {project_id}")
+        logger.debug(f"Using project {name} ({project_id})")
         return int(project_id)
 
     def _find_or_create_dataset(self, project_id: int) -> int:
-        """Find the plate's dataset in the project, or create and link a new one.
+        """Find the run's analysis dataset in the project, or create one.
+
+        A plate's is found by name (its id). A Dataset run's is found by the
+        ``Source Dataset`` annotation it carries, since two source Datasets of
+        one project can share a name; the name only helps people find it.
 
         Args:
-            project_id: The 'Screens' project the dataset lives in.
+            project_id: The project the analysis dataset lives in.
 
         Returns:
             The dataset ID.
 
         Raises:
-            PlateDataError: If multiple datasets share the plate's name.
+            PlateDataError: If several datasets match.
         """
-        dataset_name = str(self.plate_id)
+        dataset_name = self.dataset_name
         datasets = list(
             self.conn.getObjects(
                 "Dataset",
@@ -170,35 +223,49 @@ class PlateDataset:
                 attributes={"name": dataset_name},
             )
         )
+        if self.object_type != "Plate":
+            datasets = [d for d in datasets if self._is_ours(d)]
 
         if len(datasets) > 1:
             raise PlateDataError(
-                f"Multiple plate datasets found with the same name: '{dataset_name}'",
+                f"Multiple analysis datasets found with the same name: '{dataset_name}'",
                 logger,
             )
         elif len(datasets) == 1:
             dataset_id = datasets[0].getId()
             log_success(
                 SUCCESS_STYLE,
-                f"Plate dataset exists with ID: {dataset_id}",
+                f"Analysis dataset exists with ID: {dataset_id}",
                 logger,
             )
             return int(dataset_id)
-        else:
-            obj = DatasetI()
-            obj.setName(rstring(self.plate_id))
-            obj = self.conn.getUpdateService().saveAndReturnObject(obj)
-            new_dataset_id = obj.getId().val
-            link = ProjectDatasetLinkI()
-            link.setChild(obj)
-            link.setParent(ProjectI(project_id, False))
-            self.conn.getUpdateService().saveObject(link)
-            log_success(
-                SUCCESS_STYLE,
-                f"Plate dataset created with ID {new_dataset_id} and linked to Screens project",
-                logger,
+        obj = DatasetI()
+        obj.setName(rstring(dataset_name))
+        obj = self.conn.getUpdateService().saveAndReturnObject(obj)
+        new_dataset_id = obj.getId().val
+        link = ProjectDatasetLinkI()
+        link.setChild(obj)
+        link.setParent(ProjectI(project_id, False))
+        self.conn.getUpdateService().saveObject(link)
+        if self.object_type != "Plate":
+            add_map_annotations(
+                self.conn,
+                self.conn.getObject("Dataset", new_dataset_id),
+                {SOURCE_KEY: self.plate_id},
+                ns=OmeroScreenNS.DATASET,
             )
-            return int(new_dataset_id)
+        log_success(
+            SUCCESS_STYLE,
+            f"Analysis dataset {dataset_name} created with ID {new_dataset_id} "
+            f"in project {self.project_name}",
+            logger,
+        )
+        return int(new_dataset_id)
+
+    def _is_ours(self, dataset: BlitzObjectWrapper) -> bool:
+        """Whether ``dataset`` is this Dataset run's analysis dataset."""
+        anns = parse_annotations(dataset, ns=OmeroScreenNS.DATASET)
+        return str(anns.get(SOURCE_KEY, "")) == str(self.plate_id)
 
     def _write_dataset_annotation(self, dataset_id: int) -> None:
         """Record ``dataset_id`` on the plate as the single ``Dataset`` annotation.
@@ -214,7 +281,7 @@ class PlateDataset:
         Args:
             dataset_id: The dataset ID to record on the plate.
         """
-        plate = self.conn.getObject("Plate", self.plate_id)
+        plate = self.conn.getObject(self.object_type, self.plate_id)
         existing = [
             ann
             for ann in plate.listAnnotations(ns=OmeroScreenNS.DATASET)
