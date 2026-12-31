@@ -533,7 +533,8 @@ uv run omero-screen doctor
 `omero-screen-plots`, `omero-screen-napari`, `cellclass` and `omero-utils`).
 Configure with `uv run omero-screen setup` as above. A `.env.development` (or
 `.env.production`, selected with `ENV=production`) at the repository root is
-still read and takes precedence over the user config:
+still read and takes precedence over the user config, but not over variables
+set in the shell:
 
 ```bash
 USERNAME="your-omero-login"
@@ -554,20 +555,25 @@ a test server.
 You can keep the installed release for day-to-day work and a checkout for
 development. They use separate Python environments: inside the checkout,
 `uv run omero-screen` (or the checkout's activated `.venv`) runs your
-development code; elsewhere, `omero-screen` runs the release. Check which one
-you have with `omero-screen --version`.
+development code; elsewhere, `omero-screen` runs the release.
+`omero-screen doctor` shows which one is running, from which folder, and the
+`.env` file it read.
 
 They share your settings, password file, Cellpose models, image cache and
-CellView database. Two things to watch:
+CellView database. Three things to know:
 
-- **`.env` files.** Any `omero-screen` command reads the `.env.{ENV}` file
-  (default `.env.development`) of the git repository containing the current
-  folder. Run inside your checkout, the release therefore uses the checkout's
-  development settings. Run the release from outside any repository with a
-  `.env` file.
+- **`.env` files.** The release ignores them, also inside your checkout. It
+  reads one only if you ask: `.env.<name>` with `--env <name>` (or `ENV=<name>`
+  in the shell), or the files in the folder named by
+  `OMERO_SCREEN_PROJECT_ROOT`. The checkout reads `.env.{ENV}` (default
+  `.env.development`) as described above.
+- **Image cache.** Each OMERO server has its own cache folder, so a test
+  server and production can share the cache location (see
+  [Caching](caching.qmd#one-folder-per-omero-server)).
 - **Shared data.** Point the checkout at its own CellView database
-  (`DATABASE_PATH` in `.env.development`) so experiments don't touch the one
-  you work with.
+  (`DATABASE_PATH` in `.env.development`), and its own training database
+  (`OMERO_SCREEN_TRAINING_DB`), so experiments don't touch the ones you work
+  with.
 
 ## Next
 

@@ -211,10 +211,23 @@ def _module(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
 
-def _check_version() -> Check:
+def _check_version() -> list[Check]:
     from importlib.metadata import version
 
-    return Check("omero-screen", True, version("omero-screen"))
+    from omero_screen import config as env_config
+
+    kind, where = env_config.install_kind(), env_config.project_root
+    if kind == "package":
+        where = Path(env_config.__file__).parent
+    env_file = env_config.loaded_env_file
+    return [
+        Check(
+            "omero-screen",
+            True,
+            f"{version('omero-screen')} ({kind} in {where})",
+        ),
+        Check(".env file", True, str(env_file or "none read")),
+    ]
 
 
 def _check_python() -> Check:

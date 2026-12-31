@@ -75,6 +75,27 @@ def test_doctor_fails_without_a_login(
     assert "omero-screen setup" in result.output
 
 
+def test_doctor_shows_which_copy_runs(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from omero_screen import config
+
+    release = tmp_path / "omero-screen-v1.2.3"
+    release.mkdir()
+    (tmp_path / "install.env").write_text("INSTALLED_CHANNEL='stable'\n")
+    monkeypatch.setattr(config, "project_root", release)
+    monkeypatch.setattr(config, "loaded_env_file", None)
+    out = runner.invoke(setup_cli.cli, ["doctor", "--offline"]).output
+    assert f"(release in {release})" in out
+    assert ".env file: none read" in out
+
+    (release / ".git").mkdir()
+    monkeypatch.setattr(config, "loaded_env_file", release / ".env.development")
+    out = runner.invoke(setup_cli.cli, ["doctor", "--offline"]).output
+    assert f"(development checkout in {release})" in out
+    assert f".env file: {release / '.env.development'}" in out
+
+
 def test_config_show_masks_the_password(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:

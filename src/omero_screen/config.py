@@ -40,12 +40,14 @@ Nothing is required at import; a missing OMERO login is reported by
 :func:`omero_screen.settings.login` when a connection is made.
 """
 
+import hashlib
 import logging
 import os
+import socket
 from pathlib import Path
 from typing import Any
 
-from dotenv import dotenv_values, load_dotenv
+from dotenv import load_dotenv
 from loguru import logger as _loguru_logger
 from rich.console import Console
 from rich.logging import RichHandler
@@ -53,9 +55,14 @@ from rich.logging import RichHandler
 # Define project_root at module level
 project_root = Path(__file__).parent.parent.parent.resolve()
 
-# What each .env load replaced, so switch_env() can undo it:
-# {name: value before the first load that set it, or None if it was unset}.
-_ENV_PREVIOUS: dict[str, str | None] = {}
+# Environment variable listing what set_env_vars() filled in, as
+# ``NAME:digest`` pairs, so that a later load can tell those values from the
+# user's own. It lives in the environment, not in a module variable, because
+# child processes (a notebook server, a job) inherit the filled-in values too.
+_LOADED_VAR = "_OMERO_SCREEN_LOADED"
+
+# The .env file the last set_env_vars() read, if any (shown by ``doctor``).
+loaded_env_file: Path | None = None
 
 # Whether configure_logging() has run in this process.
 _CONFIGURED = False
@@ -119,46 +126,92 @@ def find_project_root() -> Path:
     return Path.cwd()
 
 
-def _load_env_file(path: Path) -> None:
-    """Load ``path`` over the environment, remembering what it replaced."""
-    for key in dotenv_values(path):
-        _ENV_PREVIOUS.setdefault(key, os.environ.get(key))
-    load_dotenv(path, override=True)
+def is_release() -> bool:
+    """Whether this is a release installed by ``install.sh``.
+
+    The installer unpacks a release in ``<home>/<tag>/`` and syncs it there,
+    so it looks like a checkout; what tells it apart is the installer's
+    manifest (or ``current`` link) in ``<home>``. A git checkout, a Docker
+    image or a plain package install is not a release.
+    """
+    from omero_screen import install
+
+    return (
+        not (project_root / ".git").exists()
+        and install.find(project_root / ".venv") is not None
+    )
+
+
+def install_kind() -> str:
+    """``"release"``, ``"development checkout"`` or ``"package"``."""
+    if is_release():
+        return "release"
+    if (project_root / ".git").exists():
+        return "development checkout"
+    return "package"
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()[:8]
+
+
+def _forget_loaded() -> None:
+    """Remove the variables an earlier load filled in, unless changed since."""
+    for item in os.environ.pop(_LOADED_VAR, "").split(","):
+        name, _, digest = item.partition(":")
+        if name in os.environ and _digest(os.environ[name]) == digest:
+            del os.environ[name]
+
+
+def _pop_desktop_login() -> dict[str, str]:
+    """Take out ``USERNAME`` / ``HOST`` set by the system, not by the user.
+
+    Linux desktops and Windows export ``USERNAME`` (the login name) and tcsh
+    exports ``HOST`` (this machine), which says nothing about OMERO. They
+    must not beat the OMERO login in a ``.env`` file or the user config. A
+    ``USERNAME`` given together with a ``HOST`` is the user's own.
+
+    Returns:
+        The removed variables, to put back if nothing else sets them.
+    """
+    system: dict[str, str] = {}
+    if os.environ.get("HOST") == socket.gethostname():
+        system["HOST"] = os.environ.pop("HOST")
+    username = os.environ.get("USERNAME")
+    login = os.environ.get("LOGNAME") or os.environ.get("USER")
+    if login is None and os.name == "nt":
+        login = username
+    if username and username == login and "HOST" not in os.environ:
+        system["USERNAME"] = os.environ.pop("USERNAME")
+    return system
 
 
 def switch_env(env: str) -> None:
     """Load the ``.env.{env}`` configuration in place of the current one.
 
     Package imports call :func:`set_env_vars` with the default environment
-    before a CLI has parsed ``--env``. Loading the requested file on top
-    would leave behind every variable that only the first file sets (e.g.
-    a development ``DATABASE_PATH`` while running against another server),
-    so first restore the variables earlier loads replaced, then load anew.
+    before a CLI has parsed ``--env``. :func:`set_env_vars` first removes
+    what the earlier load filled in, so nothing that only the first file sets
+    (e.g. a development ``DATABASE_PATH``) is left behind.
 
     Args:
         env: Environment name, e.g. ``"production"``.
     """
-    for key, value in _ENV_PREVIOUS.items():
-        if value is None:
-            os.environ.pop(key, None)
-        else:
-            os.environ[key] = value
-    _ENV_PREVIOUS.clear()
     os.environ["ENV"] = env
     set_env_vars()
 
 
-def set_env_vars() -> None:
-    """Loads environment variables from configuration files or the environment.
+def _find_env_file() -> Path | None:
+    """The ``.env.{ENV}`` (or ``.env``) file to read, if any.
 
-    If the ENV variable is not set, defaults to 'development'. Loads the first
-    ``.env.{ENV}`` (or ``.env``) found, then fills any variable still unset from
-    the site profile and user config (:mod:`omero_screen.settings`). Nothing is
-    required at import: a missing OMERO login is reported when a connection is
-    made.
+    A release reads one only on request: from ``OMERO_SCREEN_PROJECT_ROOT``,
+    or the ``.env.{ENV}`` named by ``--env`` / ``ENV``. Otherwise running it
+    inside a checkout, or any repository with a ``.env`` file, would silently
+    change its server and database.
     """
-    # Get environment, defaulting to development
-    env = os.getenv("ENV", "development").lower()
+    requested = os.environ.get("ENV")
+    env = (requested or "development").lower()
+    names = [f".env.{env}", ".env"]
 
     # Candidate roots to search, in priority order:
     #   1. explicit OMERO_SCREEN_PROJECT_ROOT override
@@ -168,34 +221,61 @@ def set_env_vars() -> None:
     # as a library from *another* repository — e.g. an analysis notebook in a
     # different checkout — still load our .env.{env}. Without it,
     # find_project_root() resolves to that other repo and the configuration is
-    # silently missed (or import fails outright when OMERO vars are unset).
-    candidate_roots: list[Path] = []
+    # silently missed.
+    roots: list[Path] = []
     if override := os.environ.get("OMERO_SCREEN_PROJECT_ROOT"):
         override_path = Path(override)
         if override_path.exists():
-            candidate_roots.append(override_path.resolve())
-    candidate_roots.append(find_project_root())
-    # ``project_root`` is the module-level package-relative root.
-    if project_root.name != "site-packages":
-        candidate_roots.append(project_root)
+            roots.append(override_path.resolve())
+    release = is_release()
+    if release and not roots:
+        if not requested:
+            return None
+        names = [f".env.{env}"]  # what was asked for, not a stray .env
+    if not (release and roots):
+        roots.append(find_project_root())
+        # ``project_root`` is the module-level package-relative root.
+        if project_root.name != "site-packages":
+            roots.append(project_root)
 
-    # Load the first .env.{env} (or .env) found across the candidate roots.
-    seen: set[Path] = set()
-    for root in candidate_roots:
-        if root in seen:
-            continue
-        seen.add(root)
-        for env_path in (root / f".env.{env}", root / ".env"):
-            if env_path.exists():
-                _load_env_file(env_path)
-                _apply_user_settings()
-                return
+    for root in roots:
+        for name in names:
+            if (root / name).exists():
+                return root / name
+    return None
 
-    # No .env file: the user config (``omero-screen setup``) supplies the
-    # settings. Nothing is required at import any more: CellView and the
-    # plots work offline, and a missing OMERO login is reported when a
-    # connection is attempted (see omero_screen.settings.login).
+
+def set_env_vars() -> None:
+    """Fill unset environment variables from the configuration files.
+
+    Reads the first ``.env.{ENV}`` (or ``.env``) found (``ENV`` defaults to
+    ``development``; a release reads one only on request, see
+    :func:`_find_env_file`), then fills any variable still unset from the site
+    profile and user config (:mod:`omero_screen.settings`). Variables the user
+    set in the environment always win. Calling it again starts over: what an
+    earlier call filled in, in this process or its parent, is dropped first,
+    so a changed ``ENV`` takes full effect.
+
+    Nothing is required at import: CellView and the plots work offline, and a
+    missing OMERO login is reported when a connection is made
+    (:func:`omero_screen.settings.login`).
+    """
+    global loaded_env_file
+
+    _forget_loaded()
+    system = _pop_desktop_login()
+    before = set(os.environ)
+    loaded_env_file = _find_env_file()
+    if loaded_env_file is not None:
+        load_dotenv(loaded_env_file, override=False)
     _apply_user_settings()
+    os.environ[_LOADED_VAR] = ",".join(
+        f"{name}:{_digest(value)}"
+        for name, value in os.environ.items()
+        if name not in before
+    )
+    for name, value in system.items():
+        os.environ.setdefault(name, value)
 
 
 def _apply_user_settings() -> None:
