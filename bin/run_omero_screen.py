@@ -332,6 +332,10 @@ def cli(
     attached back to the plate in OMERO.
 
     \b
+    On a SLURM cluster:
+      omero-screen submit ID...    run plates as jobs, with the same options
+
+    \b
     Setting up and checking an install:
       omero-screen setup           configure the server, user and password
       omero-screen doctor          check the installation
@@ -340,8 +344,7 @@ def cli(
       omero-screen self update     install the latest release
       omero-screen self uninstall  remove omero-screen
     """  # noqa: D301 - \b is Click's no-rewrap marker
-    if track_correct and not track:
-        raise click.UsageError("--track-correct requires --track.")
+    check_options(track=track, track_correct=track_correct)
     _apply_environment(
         env=env,
         config=config,
@@ -373,6 +376,20 @@ def cli(
         delete=delete,
         benchmark=benchmark,
     )
+
+
+def check_options(
+    *, track: str | None, track_correct: bool, **_others: object
+) -> None:
+    """Refuse option combinations that make no sense.
+
+    Also called by ``omero-screen submit``, before a job is queued.
+
+    Raises:
+        click.UsageError: If the options do not go together.
+    """
+    if track_correct and not track:
+        raise click.UsageError("--track-correct requires --track.")
 
 
 def _apply_environment(
@@ -497,6 +514,15 @@ def main() -> None:
         from omero_screen.setup_cli import run
 
         run(sys.argv[1:])
+        return
+    if sys.argv[1:2] == ["submit"]:
+        # Before omero_screen is imported, which fills in settings.
+        environ = dict(os.environ)
+        from bin.submit_omero_screen import build_command
+
+        build_command(environ).main(
+            args=sys.argv[2:], prog_name="omero-screen submit"
+        )
         return
     from omero_screen.stock_models import ModelDownloadError
 
