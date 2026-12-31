@@ -19,6 +19,7 @@ Outputs:
 
 from __future__ import annotations
 
+import contextlib
 import json
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -188,6 +189,7 @@ def follow_well(
     params: FateParams | None = None,
     walker: Walker | None = None,
     stored: StoredCorrection | None = None,
+    anchors: Iterable[tuple[int, int]] = (),
 ) -> WellFates:
     """Replay the edit log on a well and follow its cells through the window.
 
@@ -206,6 +208,10 @@ def follow_well(
         walker: Default :class:`~omero_screen_track.fate.FucciWalker`.
         stored: The stored track correction of the well, if any; its events
             give the ``fragment`` and ``refractory`` flags.
+        anchors: ``(frame, raw label)`` of the cells a birth queue already
+            holds; they stay seeds whatever the edits did to the random
+            draw (:func:`~omero_screen_track.fate.birth_seeds` ``keep``).
+            The queue builder passes none.
     """
     walker = walker or FucciWalker()
     det, debris = drop_debris(raw)
@@ -218,7 +224,13 @@ def follow_well(
     shape = (int(det["y"].max()) + 1, int(det["x"].max()) + 1)
     seeds = (
         birth_seeds(
-            tracks, spec.births, walker, params, spec.seed, spec.sisters
+            tracks,
+            spec.births,
+            walker,
+            params,
+            spec.seed,
+            spec.sisters,
+            keep=_resolved(curated, anchors),
         )
         if spec.births
         else None
@@ -248,6 +260,17 @@ def follow_well(
         labels=_largest_labels(det, curated),
         summary=summary,
     )
+
+
+def _resolved(
+    curated: Curated, anchors: Iterable[tuple[int, int]]
+) -> list[tuple[int, int]]:
+    """``(curated track, frame)`` of the anchors that still name a nucleus."""
+    out = []
+    for anchor in anchors:
+        with contextlib.suppress(EditError):
+            out.append((curated.resolve(anchor), int(anchor[0])))
+    return out
 
 
 @dataclass(frozen=True)

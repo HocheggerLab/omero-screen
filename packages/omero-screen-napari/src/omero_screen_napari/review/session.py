@@ -106,7 +106,8 @@ class ReviewSession:
     #: Cells opened by search that are not in the queue, by item id.
     adhoc: dict[str, ReviewItem] = field(init=False, default_factory=dict)
     #: Per well: the fate walker's input, and its last result with the
-    #: :meth:`CellSource.generation` and queue spec it was computed with.
+    #: :meth:`CellSource.generation` queue spec and queued cells it was
+    #: computed with.
     _walker_input: dict[str, tuple[pd.DataFrame, Any]] = field(
         init=False, default_factory=dict, repr=False
     )
@@ -317,7 +318,13 @@ class ReviewSession:
             # generation, so a result computed without it is never reused.
             # The queue is read once: it may be reloaded meanwhile.
             queue = self.queue
-            key = (self.source.generation(well), queue.spec)
+            births = bool(queue.spec.get("births"))
+            anchors = [
+                self.anchor(i.id)
+                for i in queue.items
+                if births and i.well == well
+            ]
+            key = (self.source.generation(well), queue.spec, anchors)
             with self._fates_lock:
                 cached = self._fates.get(well)
             if cached is not None and cached[0] == key:
@@ -332,6 +339,7 @@ class ReviewSession:
                 params,
                 walker,
                 load_stored(queue.plate_id, well),
+                anchors,
             )
             with self._fates_lock:
                 self._fates[well] = (key, fates)

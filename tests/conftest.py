@@ -10,7 +10,6 @@ os.environ["OMERO_SCREEN_CONFIG_DIR"] = tempfile.mkdtemp(
     prefix="omero-screen-test-config-"
 )
 
-import logging
 from collections.abc import Generator
 from pathlib import Path
 
@@ -25,7 +24,6 @@ import pytest
 # Import OMERO modules carefully to avoid circular imports
 # First import the gateway module
 from omero.gateway import BlitzGateway
-from omero_screen.config import set_env_vars
 
 # Finally import model classes
 # Then import rtypes which doesn't depend on model classes
@@ -34,6 +32,8 @@ from omero_utils.omero_plate import (
     create_basic_plate,
     create_well_with_image,
 )
+
+from omero_screen.config import set_env_vars
 
 # The omero_conn fixture reads HOST/USERNAME/PASSWORD from the environment.
 # Importing omero_utils no longer loads the .env file (#83), so load it here.
@@ -397,6 +397,7 @@ def base_plate_with_annotations(
     2. Well annotations to each well (cell_line and condition)
     """
     from omero.gateway import MapAnnotationWrapper
+
     from omero_screen.constants import OmeroScreenNS
 
     # First clean up any existing annotations

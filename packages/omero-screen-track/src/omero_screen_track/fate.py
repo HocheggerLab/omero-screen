@@ -1105,6 +1105,7 @@ def birth_seeds(
     params: FateParams | None = None,
     seed: int = 0,
     sisters: bool = False,
+    keep: Iterable[tuple[int, int]] = (),
 ) -> list[tuple[int, int]]:
     """Daughters of the divisions in ``window`` that the reporters confirm.
 
@@ -1122,6 +1123,13 @@ def birth_seeds(
         params: Default :class:`FateParams`.
         seed: Random seed of the daughter draw.
         sisters: Keep every accepted daughter, not one per division.
+        keep: ``(track id, birth frame)`` that must be seeds: the cells a
+            queue already holds, when it is followed again after edits. An
+            edit that adds or removes a division shifts every later draw,
+            so without this another cell's edit could unseed them. The draw
+            itself is unchanged; ``keep`` replaces its pick in the division
+            the cell belongs to. Entries outside ``window`` or without a
+            detection in that frame are ignored.
 
     Returns:
         ``(daughter track id, birth frame)``, by birth frame.
@@ -1130,6 +1138,13 @@ def birth_seeds(
     params = params or FateParams()
     idx = _Index(walker.prepare(tracks))
     rng = np.random.default_rng(seed)
+    kept = {
+        int(d): int(t)
+        for d, t in keep
+        if window[0] <= t <= window[1]
+        and d in idx.rows
+        and t in idx.rows[d].index
+    }
     kids: dict[int, list[int]] = {}
     for tid, parent in idx.parent.items():
         if parent and parent in idx.rows:
@@ -1157,7 +1172,12 @@ def birth_seeds(
         if not ok:
             continue
         picks = ok if sisters else [ok[int(rng.integers(len(ok)))]]
-        seeds += [(d, int(idx.rows[d].index[0])) for d in picks]
+        if not sisters and any(d in kept for d in daughters):
+            continue
+        seeds += [
+            (d, int(idx.rows[d].index[0])) for d in picks if d not in kept
+        ]
+    seeds += kept.items()
     return sorted(seeds, key=lambda s: (s[1], s[0]))
 
 

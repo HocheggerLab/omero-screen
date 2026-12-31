@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 from omero_screen_track import review_queue as rq
 from omero_screen_track.edit import Curated, EditLog
-from omero_screen_track.fate import apply_annotations
+from omero_screen_track.fate import H2BTubWalker, apply_annotations
 
 
 def _det(n_cells: int = 6, frames: int = 30) -> pd.DataFrame:
@@ -298,3 +298,100 @@ def test_queue_settings_split_window_and_fate_thresholds() -> None:
     assert (spec.start, spec.stop, spec.births) == (72, 144, (80, 100))
     assert params.still_px == 0.0 and params.min_start_area == 0.0
     assert params.max_gap == rq.FateParams().max_gap
+
+
+def _h2b_track(
+    tid: int, parent: int, frames: range, y: float, content: float,
+    x0: float, area: float = 400.0,
+) -> list[dict]:
+    return [
+        {
+            "timepoint": t,
+            "track_id_raw": tid,
+            "label": tid,
+            "parent_track_id_raw": parent,
+            "area": area,
+            "y": y,
+            "x": x0 + 10.0 * i,
+            "dna": content / area,
+            "h2b": 900.0 if parent and i == 0 else 500.0,
+            "h2b_max": 1000.0,
+        }
+        for i, t in enumerate(frames)
+    ]
+
+
+def _births_det(n: int = 6) -> pd.DataFrame:
+    """``n`` divisions at t30 (mother 10k, daughters 10k+1 and 10k+2) among G1 cells."""
+    rows = []
+    for k in range(6):
+        rows += _h2b_track(200 + k, 0, range(41), 9000 + 100.0 * k, 1000, 100)
+    for k in range(1, n + 1):
+        m, y = 10 * k, 1000.0 * k
+        rows += _h2b_track(m, 0, range(10), y, 1000, 100)
+        rows += _h2b_track(m, 0, range(10, 20), y, 1400, 200)
+        rows += _h2b_track(m, 0, range(20, 30), y, 2000, 300)
+        rows[-1]["h2b_max"] = 3000.0  # condensed
+        for d, dy in ((m + 1, -20), (m + 2, 20)):
+            rows += _h2b_track(d, m, range(30, 41), y + dy, 1000, 400, 200.0)
+    df = pd.DataFrame(rows)
+    df["measurement_id"] = range(1, len(df) + 1)
+    return df
+
+
+@pytest.mark.parametrize("sisters", [False, True])
+@pytest.mark.parametrize("seed", range(5))
+def test_birth_anchors_change_nothing_without_edits(seed, sisters) -> None:
+    """A birth queue followed again with its own cells kept is the builder's result."""
+    raw, walker = _births_det(), H2BTubWalker()
+    spec = rq.QueueSpec(
+        start=0, stop=40, births=(25, 35), seed=seed, sisters=sisters
+    )
+    built = rq.follow_well(raw, "C2", spec, walker=walker)
+    anchors = list(
+        zip(built.cells["start_frame"], built.cells["start_track"], strict=True)
+    )
+    assert len(anchors) == (12 if sisters else 6)
+    # Queued cells are only some of the seeds.
+    for kept in (anchors, anchors[::2], []):
+        again = rq.follow_well(
+            raw, "C2", spec, walker=walker, anchors=kept
+        )
+        pd.testing.assert_frame_equal(again.cells, built.cells)
+        pd.testing.assert_frame_equal(again.states, built.states)
+
+
+def test_edit_of_one_division_keeps_the_other_birth_cells(tmp_path) -> None:
+    """Undoing one division shifts the daughter draw; queued cells stay followed."""
+    raw, walker = _births_det(), H2BTubWalker()
+    spec = rq.QueueSpec(start=0, stop=40, births=(25, 35), seed=0)
+    built = rq.follow_well(raw, "C2", spec, walker=walker)
+    anchors = list(
+        zip(built.cells["start_frame"], built.cells["start_track"], strict=True)
+    )
+    log = EditLog(tmp_path / "edits.jsonl")
+    for daughter in (11, 12):
+        log.append("clear_parent", "C2", {"cell": [30, daughter]})
+
+    drawn = rq.follow_well(raw, "C2", spec, log, walker=walker)
+    assert any(rq.cell_outcome(drawn, a) is None for a in anchors[1:])
+    kept = rq.follow_well(
+        raw, "C2", spec, log, walker=walker, anchors=anchors
+    )
+    before = [rq.cell_outcome(built, a) for a in anchors]
+    # Also the cell whose own division was undone, and never its sister.
+    assert [rq.cell_outcome(kept, a) for a in anchors] == before
+    assert len(kept.cells) == len(anchors)
+
+
+def test_anchor_that_no_longer_names_a_nucleus_is_not_a_seed(tmp_path) -> None:
+    """A dropped birth nucleus or a cell outside the birth window is skipped."""
+    raw, walker = _births_det(2), H2BTubWalker()
+    spec = rq.QueueSpec(start=0, stop=40, births=(25, 35))
+    log = EditLog(tmp_path / "edits.jsonl")
+    log.append("drop", "C2", {"frames": [30, 40], "label": 11})
+    fates = rq.follow_well(
+        raw, "C2", spec, log, walker=walker, anchors=[(30, 11), (5, 200)]
+    )
+    assert rq.cell_outcome(fates, (30, 11)) is None
+    assert rq.cell_outcome(fates, (5, 200)) is None

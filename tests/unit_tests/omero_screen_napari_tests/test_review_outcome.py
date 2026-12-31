@@ -220,3 +220,26 @@ def test_result_of_an_old_window_is_not_kept_after_a_reload(
     assert s.automatic_outcome("C2-t5-L2").outcome == "no_mitosis"  # to t8
     assert s.automatic_outcome("C2-t5-L2").outcome == "lost"  # to t25
     assert follows == ["C2", "C2"]
+
+
+@pytest.mark.parametrize("births", [None, [5, 9]])
+def test_birth_queues_name_their_cells_to_the_walker(
+    tmp_path: Path, monkeypatch, births: list[int] | None
+) -> None:
+    """The recompute keeps the well's queued cells as seeds, in birth queues only."""
+    seen: list[list[tuple[int, int]]] = []
+
+    def follow(raw, well, spec, edits, params, walker, stored, anchors=()):
+        seen.append(list(anchors))
+        raise RuntimeError("enough")
+
+    monkeypatch.setattr(rq, "follow_well", follow)
+    monkeypatch.setattr(corrections, "load_stored", lambda plate, well: None)
+    monkeypatch.setattr(
+        ReviewSession, "_walker_inputs", lambda self, well: (None, None)
+    )
+    spec = {"start": 5, "stop": 25, "births": births}
+    s = ReviewSession(_queue(tmp_path, spec))
+    with pytest.raises(RuntimeError, match="enough"):
+        s.automatic_outcome("C2-t5-L2")
+    assert seen == [[(5, 2)] if births else []]

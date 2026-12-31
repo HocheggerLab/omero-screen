@@ -1,4 +1,3 @@
-import os
 
 from omero.gateway import BlitzGateway
 
