@@ -386,3 +386,64 @@ def test_doctor_reports_missing_training_tools_as_a_warning(
     assert not check.ok and not check.required
     assert "cellclass, wandb" in check.detail
     assert "--no-training" in check.fix
+
+
+def _models_check(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    models: dict[str, str],
+    *present: str,
+) -> setup_cli.Check:
+    """The models-in-use check on a cluster, with ``present`` downloaded."""
+    from omero_screen import default_config
+
+    monkeypatch.setattr(settings, "on_cluster", lambda: True)
+    monkeypatch.setattr(default_config, "MODEL_OVERRIDE", None)
+    monkeypatch.setattr(default_config, "MODEL_DICT", models)
+    monkeypatch.setenv("CELLPOSE_LOCAL_MODELS_PATH", str(tmp_path))
+    for name in present:
+        (tmp_path / name).write_bytes(b"x")
+    return setup_cli._check_models_in_use()
+
+
+def test_a_cluster_without_configured_models_needs_cpsam(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    check = _models_check(monkeypatch, tmp_path, {})
+    assert not check.ok and not check.required
+    assert "models pull cpsam" in check.fix
+    assert _models_check(monkeypatch, tmp_path, {}, "cpsam").ok
+
+
+def test_missing_configured_models_name_their_fix(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings.write_user_config({"site": "sussex"})
+    models = {"nuclei": "Nuclei_Hoechst", "RPE": "cp3:mine", "U2OS": "there"}
+    check = _models_check(monkeypatch, tmp_path, models, "there")
+    assert check.detail == "not downloaded: Nuclei_Hoechst, cp3:mine"
+    assert "models pull hocheggerlab" in check.fix
+    assert "Copy mine into" in check.fix
+
+
+def test_models_pull_cpsam(
+    runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hashlib
+
+    from omero_screen import stock_models
+
+    (tmp_path / "server").write_bytes(b"sam")
+    monkeypatch.setattr(
+        stock_models,
+        "CELLPOSE4_SHA256",
+        {"cpsam": hashlib.sha256(b"sam").hexdigest()},
+    )
+    monkeypatch.setattr(
+        stock_models, "sources", lambda name: [(tmp_path / "server").as_uri()]
+    )
+    monkeypatch.setenv("CELLPOSE_LOCAL_MODELS_PATH", str(tmp_path / "models"))
+    result = runner.invoke(setup_cli.cli, ["models", "pull", "cpsam"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "models" / "cpsam").read_bytes() == b"sam"
+    assert not (tmp_path / "models" / "cyto3").exists()

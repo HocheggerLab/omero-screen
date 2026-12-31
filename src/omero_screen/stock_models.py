@@ -5,6 +5,10 @@ server is down, a fresh install cannot segment anything. The models used by
 default (``nuclei``, ``cyto3``) are mirrored as assets of a GitHub release of
 omero-screen and checked against a sha256; cellpose.org remains the fallback,
 and the only source for the other stock models.
+
+Cellpose 4's ``cpsam`` (1.2 GB) comes from Hugging Face, as in Cellpose
+itself, but pinned to a revision and checked. ``omero-screen models pull
+cpsam`` fetches it ahead of time.
 """
 
 from __future__ import annotations
@@ -35,6 +39,16 @@ MIRRORED_SHA256 = {
     "size_cyto3.npy": "87f91feb48019b4dfb0400e7bbb89aca5873368686815aa7b4431c0faee97fc5",
 }
 
+#: Cellpose 4 model files on Hugging Face, at a fixed revision.
+CELLPOSE4_URL = (
+    "https://huggingface.co/mouseland/cellpose-sam/resolve/"
+    "7c61431b5fbb078f3296754bd15d9f51b320f837/{name}"
+)
+#: sha256 of the Cellpose 4 model behind ``cp4:cpsam``.
+CELLPOSE4_SHA256 = {
+    "cpsam": "e1440429eb384f95afe32bcba6510f90d518eaedc917ede549bed6804004abe2",
+}
+
 #: Seconds to wait for a server before trying the next one.
 TIMEOUT = 60
 
@@ -61,6 +75,8 @@ def sha256(path: Path) -> str:
 
 def sources(name: str) -> list[str]:
     """URLs to try for a model file, in order."""
+    if name in CELLPOSE4_SHA256:
+        return [CELLPOSE4_URL.format(name=name)]
     urls = [CELLPOSE_URL.format(name=name)]
     if name in MIRRORED_SHA256:
         urls.insert(0, MIRROR_URL.format(name=name))
@@ -71,7 +87,7 @@ def fetch(name: str, dest: Path, urls: Iterable[str] | None = None) -> None:
     """Download model file ``name`` to ``dest``, trying each source in turn.
 
     The file is written next to ``dest`` and moved into place only when it is
-    complete and, for mirrored files, its checksum matches.
+    complete and, for files with a known checksum, the checksum matches.
 
     Raises:
         ModelDownloadError: If every source failed; the message lists why and
@@ -79,7 +95,7 @@ def fetch(name: str, dest: Path, urls: Iterable[str] | None = None) -> None:
     """
     dest.parent.mkdir(parents=True, exist_ok=True)
     partial = dest.with_name(dest.name + ".part")
-    expected = MIRRORED_SHA256.get(name)
+    expected = MIRRORED_SHA256.get(name) or CELLPOSE4_SHA256.get(name)
     errors = []
     for url in urls if urls is not None else sources(name):
         logger.info(f"Downloading Cellpose model {name} from {url}")
@@ -100,11 +116,12 @@ def fetch(name: str, dest: Path, urls: Iterable[str] | None = None) -> None:
             continue
         partial.replace(dest)
         return
+    model_set = name if name in CELLPOSE4_SHA256 else "stock"
     raise ModelDownloadError(
         f"Could not download the Cellpose model {name!r}:\n  "
         + "\n  ".join(errors)
-        + "\nRun `omero-screen models pull stock` when the network is back, "
-        f"or copy {name} from another machine's {model_dir()} into "
+        + f"\nRun `omero-screen models pull {model_set}` when the network is "
+        f"back, or copy {name} from another machine's {model_dir()} into "
         f"{dest.parent}."
     )
 
@@ -112,3 +129,20 @@ def fetch(name: str, dest: Path, urls: Iterable[str] | None = None) -> None:
 def missing(names: Iterable[str] = MIRRORED_SHA256) -> list[str]:
     """Model files not yet in the Cellpose model folder."""
     return [name for name in names if not (model_dir() / name).exists()]
+
+
+def model_file(model: str) -> Path:
+    """The file that segmentation model ``model`` is loaded from.
+
+    Args:
+        model: As in the configuration: a name in the Cellpose model folder
+            or a path, optionally with a ``cp3:`` or ``cp4:`` prefix.
+    """
+    kind, _, rest = model.partition(":")
+    name = rest if kind in ("cp3", "cp4") else model
+    if Path(name).is_file():
+        return Path(name)
+    # Cellpose 3's file names for these three differ from the model names.
+    if kind != "cp4" and name in ("nuclei", "cyto", "cyto2"):
+        name = f"{name}torch_0"
+    return model_dir() / name

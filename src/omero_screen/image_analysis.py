@@ -36,6 +36,7 @@ from skimage import measure
 
 from omero_screen import default_config
 from omero_screen.benchmarking import get_benchmark
+from omero_screen.constants import CP3_DEFAULTS, CP4_DEFAULT
 from omero_screen.general_functions import filter_segmentation, scale_img
 from omero_screen.image_classifier import ImageClassifier
 from omero_screen.metadata_parser import MetadataParser, strip_role_suffix
@@ -580,10 +581,6 @@ class StitchedWellImage:
         self.tile_h = tile_h
         self.tile_w = tile_w
 
-
-#: Device defaults when no segmentation models are configured.
-CP4_DEFAULT = "cp4:cpsam"
-CP3_DEFAULTS = {"nuclei": "cp3:nuclei", "cell": "cp3:cyto3"}
 
 _warned_stock_models = False
 

@@ -387,6 +387,79 @@ def _check_models() -> Check:
     )
 
 
+def _models_in_use() -> list[str]:
+    """Segmentation models a run here (on a cluster: in a job) can use."""
+    from omero_screen import default_config
+    from omero_screen.constants import CP3_DEFAULTS, CP4_DEFAULT
+
+    if default_config.MODEL_OVERRIDE:
+        return [default_config.MODEL_OVERRIDE]
+    configured = default_config.MODEL_DICT
+    models = list(configured.values())
+    if "nuclei" not in configured:
+        # The device default. A login node has no GPU, but its jobs do.
+        cuda = settings.on_cluster()
+        if not cuda:
+            import torch
+
+            cuda = torch.cuda.is_available()
+        models += [CP4_DEFAULT] if cuda else CP3_DEFAULTS.values()
+    return list(dict.fromkeys(models))
+
+
+def _check_models_in_use() -> Check:
+    """Whether the models that runs will use are already downloaded."""
+    models = _models_in_use()
+    absent = [m for m in models if not stock_models.model_file(m).exists()]
+    sets = settings.load().section("segmentation").get("model_sets", {})
+    pulls = []
+    by_hand = []
+    for model in absent:
+        name = stock_models.model_file(model).name
+        if name in stock_models.CELLPOSE4_SHA256:
+            pulls.append(name)
+        elif name in stock_models.MIRRORED_SHA256:
+            pulls.append("stock")
+        elif found := [s for s in sets if name in sets[s].get("sha256", {})]:
+            pulls.append(found[0])
+        else:
+            by_hand.append(name)
+    fixes = [
+        f"Run: omero-screen models pull {name}."
+        for name in dict.fromkeys(pulls)
+    ]
+    if by_hand:
+        fixes.append(
+            f"Copy {', '.join(by_hand)} into {stock_models.model_dir()}, or "
+            "correct the model name."
+        )
+    return Check(
+        "Segmentation models in use",
+        not absent,
+        f"not downloaded: {', '.join(absent)}"
+        if absent
+        else ", ".join(models),
+        " ".join(fixes),
+        required=False,
+    )
+
+
+def submit_checks() -> list[Check]:
+    """The checks of ``doctor --offline`` that matter to a cluster job.
+
+    Without the GUI, training and CellView, which a job doesn't use, and the
+    compute device, which says nothing about the job's node.
+    """
+    return [
+        _check_python(),
+        _check_ice(),
+        _check_config(),
+        *_check_login(connect=False),
+        _check_cache(),
+        _check_models_in_use(),
+    ]
+
+
 def _check_update(channel: str = "stable") -> Check:
     from importlib.metadata import version
 
@@ -428,6 +501,7 @@ def doctor(offline: bool) -> None:
         _check_device,
         _check_cache,
         _check_models,
+        _check_models_in_use,
     ]
     if not offline and (found := install.find()) is not None:
         probes.append(lambda: _check_update(found.channel))
@@ -495,8 +569,16 @@ def models() -> None:
 
 def _pull_stock() -> None:
     """Fetch the stock Cellpose 3 models used by default."""
+    _pull_files(stock_models.MIRRORED_SHA256)
+    click.echo(
+        f"Done: the stock Cellpose 3 models are in {stock_models.model_dir()}"
+    )
+
+
+def _pull_files(files: dict[str, str]) -> None:
+    """Fetch the Cellpose model files (name: sha256) not yet present."""
     target = stock_models.model_dir()
-    for name, expected in stock_models.MIRRORED_SHA256.items():
+    for name, expected in files.items():
         dest = target / name
         if dest.exists() and stock_models.sha256(dest) == expected:
             click.echo(f"ok      {name}")
@@ -506,7 +588,6 @@ def _pull_stock() -> None:
         except stock_models.ModelDownloadError as err:
             raise click.ClickException(str(err)) from err
         click.echo(f"fetched {name}")
-    click.echo(f"Done: the stock Cellpose 3 models are in {target}")
 
 
 @models.command("pull")
@@ -515,8 +596,8 @@ def models_pull(model_set: str) -> None:
     """Download the Cellpose models of MODEL_SET.
 
     ``stock`` is the stock Cellpose 3 models (nuclei, cyto3) used when no
-    models are configured; any other name is a model set of the site
-    profile. Files already present with the right checksum are skipped. Use
+    models are configured; ``cpsam`` is Cellpose 4 (1.2 GB), the default on
+    an NVIDIA GPU; any other name is a model set of the site profile. Files already present with the right checksum are skipped. Use
     a site set by adding ``[segmentation] model_set = "<MODEL_SET>"`` to the
     user config.
     """
@@ -525,11 +606,15 @@ def models_pull(model_set: str) -> None:
     if model_set == "stock":
         _pull_stock()
         return
+    if model_set in stock_models.CELLPOSE4_SHA256:
+        click.echo(f"Getting Cellpose 4 ({model_set}, 1.2 GB) ...")
+        _pull_files({model_set: stock_models.CELLPOSE4_SHA256[model_set]})
+        return
     sets = settings.load().section("segmentation").get("model_sets", {})
     if model_set not in sets:
         raise click.ClickException(
             f"Unknown model set {model_set!r}; available: "
-            f"{', '.join(['stock', *sorted(sets)])}."
+            f"{', '.join(['stock', 'cpsam', *sorted(sets)])}."
         )
     entry = sets[model_set]
     url, files = entry.get("url", ""), entry.get("sha256", {})
