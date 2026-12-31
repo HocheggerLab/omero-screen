@@ -35,6 +35,7 @@ from omero_utils.channels import (  # noqa: F401
 from omero_utils.map_anns import (
     add_map_annotations,
     delete_map_annotations,
+    delete_unnamespaced_map_annotations,
     parse_annotations,
 )
 from omero_utils.message import (
@@ -374,8 +375,9 @@ class MetadataParser:
     def _add_channel_annotations(self, channel_data: dict[str, str]) -> None:
         """Replace existing channel annotations on the plate with new channel data.
 
-        Deletes any preexisting map annotations from the plate and adds the provided
-        channel metadata as new map annotations.
+        Deletes the plate's map annotations in ``OmeroScreenNS.METADATA`` and any
+        un-namespaced (pre-namespace) ones, keeping other namespaces, and adds
+        the provided channel metadata as new map annotations.
 
         Args:
             channel_data (dict[str, str]): Dictionary mapping channel names to indices to be added as annotations.
@@ -383,6 +385,7 @@ class MetadataParser:
         delete_map_annotations(
             self.conn, self._get_plate(), ns=OmeroScreenNS.METADATA
         )
+        delete_unnamespaced_map_annotations(self.conn, self._get_plate())
         add_map_annotations(
             self.conn,
             self._get_plate(),
@@ -393,14 +396,16 @@ class MetadataParser:
     def _add_well_annotations(self, well_data: dict[str, Any]) -> None:
         """Replace existing well annotations with new metadata for each well in the plate.
 
-        Iterates over all wells in the plate, deletes any preexisting map annotations,
-        and adds new annotations based on the provided well metadata.
+        Iterates over all wells in the plate, deletes map annotations in
+        ``OmeroScreenNS.METADATA`` and any un-namespaced ones (other namespaces
+        are kept), and adds new annotations based on the provided well metadata.
 
         Args:
             well_data (dict[str, Any]): Dictionary mapping annotation keys to lists of values for each well.
         """
         for well in self._get_plate().listChildren():
             delete_map_annotations(self.conn, well, ns=OmeroScreenNS.METADATA)
+            delete_unnamespaced_map_annotations(self.conn, well)
             well_name = well.getWellPos()
             try:
                 well_index = well_data["Well"].index(well_name)
