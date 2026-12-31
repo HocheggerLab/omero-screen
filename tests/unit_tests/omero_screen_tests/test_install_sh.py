@@ -363,3 +363,26 @@ def test_a_bad_channel_is_refused(fake: Path) -> None:
     result = _run(fake, OMERO_SCREEN_CHANNEL="nightly")
     assert result.returncode != 0
     assert "stable or beta" in result.stderr
+
+
+def test_notebooks_are_left_out_by_default(fake: Path) -> None:
+    assert _run(fake).returncode == 0
+    assert "--group notebooks" not in _sync_args(fake)
+    assert "INSTALLED_NOTEBOOKS='0'" in (_home(fake) / "install.env").read_text()
+
+
+def test_notebooks_option_adds_jupyterlab_and_updates_keep_it(fake: Path) -> None:
+    result = _run(fake, "--notebooks", OMERO_SCREEN_VERSION="0.8.10")
+    assert result.returncode == 0, result.stderr
+    assert "--group notebooks" in _sync_args(fake)
+    assert "INSTALLED_NOTEBOOKS='1'" in (_home(fake) / "install.env").read_text()
+    assert _run(fake, OMERO_SCREEN_VERSION="0.8.11").returncode == 0
+    assert "--group notebooks" in _sync_args(fake)
+    assert _run(fake, OMERO_SCREEN_NOTEBOOKS="0").returncode == 0
+    assert "--group notebooks" not in _sync_args(fake)
+
+
+def test_a_bad_notebooks_value_is_refused(fake: Path) -> None:
+    result = _run(fake, OMERO_SCREEN_NOTEBOOKS="yes")
+    assert result.returncode != 0
+    assert "must be 0 or 1" in result.stderr

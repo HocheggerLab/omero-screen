@@ -7,7 +7,8 @@ title: "Exploring data"
 `cellview explore` is the quickest way to go from a plate ID to a working
 analysis notebook. It copies a pre-built template notebook into your personal
 explore library (`~/.cellview/explore/`), injects the plate IDs you care
-about, and opens the notebook in JupyterLab or VS Code — ready to run.
+about, and opens the notebook in [marimo](https://marimo.io) (or JupyterLab,
+or VS Code) — ready to run.
 
 You do not need to know where the data lives, how to connect to the database,
 or how to write loading code. CellView handles all of that; you start with
@@ -31,12 +32,12 @@ When you provide multiple plate IDs, CellView creates a single combined
 notebook that loads all of them together. The notebook is saved at:
 
 ```text
-~/.cellview/explore/plates/12345/explore_plate_12345.ipynb
+~/.cellview/explore/plates/12345/explore_plate_12345.py
 ```
 
 (For multiple plates the directory is named after the first ID in the list.)
 
-JupyterLab opens automatically at that notebook.
+The marimo editor opens automatically at that notebook, in your browser.
 
 ### By experiment
 
@@ -52,7 +53,7 @@ The notebook is placed in a folder that mirrors the project/experiment
 hierarchy in the database:
 
 ```text
-~/.cellview/explore/MyProject/palb_washout/explore_exp_6.ipynb
+~/.cellview/explore/MyProject/palb_washout/explore_exp_6.py
 ```
 
 ::: {.callout-note}
@@ -60,9 +61,9 @@ Use `cellview experiment` to see the names and IDs of all
 experiments currently in your database.
 :::
 
-### Opening in VS Code instead of JupyterLab
+### Opening in VS Code
 
-Pass `--code` to open the notebook in VS Code rather than JupyterLab:
+Pass `--code` to open the notebook in VS Code rather than marimo or JupyterLab:
 
 ```bash
 cellview explore 12345 --code
@@ -92,9 +93,10 @@ Here is what CellView does behind the scenes each time you run the command:
 
 2. **Checks for an existing notebook.** If a notebook for this exact set of
    plates or this experiment already exists in the explore library, CellView
-   reuses it. This means you can close the editor, come back later, and run
-   the same command to reopen exactly where you left off. Use `--fresh` to
-   override this behaviour.
+   reuses it, whatever its format: a Jupyter notebook made before marimo
+   became the default still opens. This means you can close the editor, come
+   back later, and run the same command to reopen exactly where you left off.
+   Use `--fresh` to override this behaviour.
 
 3. **Copies and patches the template.** The chosen template is copied to the
    correct subfolder in `~/.cellview/explore/` and the `PLATE_IDS` line is
@@ -104,8 +106,8 @@ Here is what CellView does behind the scenes each time you run the command:
    (created before the project/experiment subfolder structure was introduced)
    are moved into the new layout automatically.
 
-5. **Launches the editor.** JupyterLab or VS Code opens with the notebook
-   ready to run.
+5. **Launches the editor.** marimo (for a `.py` notebook), JupyterLab (for a
+   `.ipynb` notebook) or VS Code opens with the notebook ready to run.
 
 6. **Optionally launches Napari.** Unless you passed `--no-napari`, Napari
    starts in the background so you can view raw microscopy images alongside
@@ -141,26 +143,33 @@ notes in a separate file in the same directory.
 
 ## Notebook structure
 
-A freshly created notebook from the default `cellcycle` template contains
-the following cells, in order:
+A freshly created notebook from the default `cellcycle` template starts
+with these cells:
 
 ```text
-[Markdown]  # Explore — Plate 12345
-[Code]      PLATE_IDS = [12345]
-[Code]      from cellview.api import cellview_load_data
-[Code]      df, variable_names = cellview_load_data(*PLATE_IDS)
-[Code]      ... template-specific analysis cells ...
+[Markdown]  # Cell Cycle Analysis
+[Code]      PLATE_IDS: list[int] = [12345]
+            df, variable_names = cellview_load_data(*PLATE_IDS)
+[Code]      data, condition_col, conditions, cell_number  (configure)
+[Code]      ... analysis cells ...
 ```
 
-The `PLATE_IDS` cell is the only part of the template that CellView modifies.
+The `PLATE_IDS` line is the only part of the template that CellView modifies.
 Everything else comes from the template as-is, so what you see next depends on
 which template you chose.
 
-The default `cellcycle` template adds cells that produce:
+The configure cell starts with the first experimental variable as the
+condition, in the order found in the data, so the notebook runs as soon as it
+opens. Change `condition_col` and `conditions` there to set your own grouping
+and order. The default `cellcycle` template then produces:
 
-- A summary table of cell counts per condition
-- A combined cell cycle plot (stacked bar + phase quantification)
-- A feature comparison plot for nucleus area
+- A combined cell cycle plot (DNA histograms, EdU vs DNA scatter, stacked bar)
+- A feature scatter plot (EdU vs DNA by default)
+- Cell counts per condition
+- Cell cycle phase plots, separate and stacked
+- Feature plots (box/violin and mode-normalised)
+- Classifier plots, if the plate has classifier columns
+- A combined multi-panel figure
 
 You can edit, delete, or add cells freely — the notebook is yours.
 
@@ -184,25 +193,31 @@ This is also useful after a CellView upgrade that ships an improved template —
 previous work, rename or copy the file before running `--fresh`.
 :::
 
-## Using a Marimo notebook
+## marimo and Jupyter notebooks
 
-CellView templates can be Marimo reactive notebooks (`*.py` files) as well
-as standard Jupyter notebooks. Marimo notebooks re-run cells automatically
-when their inputs change, which can be useful for interactive exploration.
+Templates are either [marimo](https://marimo.io) notebooks (`*.py` files) or
+Jupyter notebooks (`*.ipynb`). The default `cellcycle` template is a marimo
+notebook: cells re-run by themselves when a value they use changes, and the
+file is plain Python, so it diffs cleanly under version control. marimo is
+installed with omero-screen.
 
-If the selected template is a Marimo file, CellView opens it with:
+In marimo each name is defined in one cell only. To change the data, make a
+new table rather than reassigning `df` in a later cell, e.g.
+`data = df.assign(condition=df["drugA"] + " " + df["drugB"])` in the
+configure cell. Names starting with `_` are private to their cell.
+
+The same analysis as a Jupyter notebook is the built-in `cellcycle_jupyter`
+template. Jupyter notebooks open in JupyterLab, which is **not** installed by
+default; add it with the installer's `--notebooks` option:
 
 ```bash
-marimo edit explore_plate_12345.py
+curl -LsSf https://raw.githubusercontent.com/HocheggerLab/omero-screen/main/install.sh | sh -s -- --notebooks
+cellview explore 12345 --template cellcycle_jupyter
 ```
 
-Everything else works the same way — the `PLATE_IDS` line is patched, the
-file is placed in the correct subfolder, and the editor is launched for you.
-
-::: {.callout-note}
-Marimo must be installed separately. Run `uv add marimo` (or
-`pip install marimo`) if you see a "command not found" error.
-:::
+An update keeps that choice. Without JupyterLab, `cellview explore` stops
+with a hint when the notebook is a Jupyter one; `--code` (VS Code) still
+works.
 
 ## Managing templates
 
@@ -243,7 +258,8 @@ cellview template sync
 ### Template conventions
 
 For CellView to inject plate IDs correctly, your template must contain exactly
-this line somewhere near the top:
+this line somewhere near the top (in a marimo template it sits inside a cell,
+indented):
 
 ```python
 PLATE_IDS: list[int] = []
@@ -252,8 +268,9 @@ PLATE_IDS: list[int] = []
 CellView replaces the right-hand side with the actual list of plate IDs at
 launch time. Everything else in the file is left untouched.
 
-The first markdown cell in the notebook is used as the short description shown
-by `cellview template list`.
+The first markdown cell of a Jupyter template, or the module docstring of a
+marimo template, is used as the short description shown by
+`cellview template list`.
 
 ### Syncing templates to the database
 
@@ -305,7 +322,10 @@ cp ~/notebooks/dose_response_analysis.ipynb \
     ~/.cellview/templates/dose_response.ipynb
 ```
 
-Or open JupyterLab and create a new notebook in `~/.cellview/templates/`.
+Or start from the built-in template: run `cellview explore 12345`, then copy
+the notebook it made to `~/.cellview/templates/dose_response.py` and edit it
+there with `marimo edit`. The rest of this walkthrough uses a Jupyter
+notebook; a marimo template works the same way with a `.py` file.
 
 **Step 3 — Add the required** `PLATE_IDS` **line** near the top of the
 notebook, in its own code cell:

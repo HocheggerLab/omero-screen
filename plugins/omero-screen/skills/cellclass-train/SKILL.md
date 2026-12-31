@@ -106,7 +106,7 @@ After the sweep, gather results. Follow `references/wandb-pull.md`:
 
 ## Step 4 — Build the report notebook
 
-Generate the standard **A–E panel report** with `assets/build_report.py`. It emits the *same* static, re-runnable Jupyter notebook every time, with figures saved as Illustrator-friendly **vector** PDFs (the confusion-matrix heatmap is drawn as rectangles, not a rasterised image — which Illustrator garbles). It also folds in the Step 3 pull. **Run it with the install's Python** (`$PY`; it needs `cellclass` on the PATH, plus nbformat/jupyter/wandb, all in the install):
+Generate the standard **A–E panel report** with `assets/build_report.py`. It emits the *same* static, re-runnable Jupyter notebook every time, with figures saved as Illustrator-friendly **vector** PDFs (the confusion-matrix heatmap is drawn as rectangles, not a rasterised image — which Illustrator garbles). It also folds in the Step 3 pull. **Run it with the install's Python** (`$PY`; it needs `cellclass` on the PATH, plus nbformat/nbconvert/wandb, all in the install's training group; JupyterLab is not needed):
 
 ```bash
 "$PY" <skill_dir>/assets/build_report.py <npz> \

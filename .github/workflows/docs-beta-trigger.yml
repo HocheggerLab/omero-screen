@@ -1,0 +1,37 @@
+name: Beta docs
+
+# GitHub Pages only deploys from main, so a docs change on develop asks the
+# Documentation workflow on main to rebuild; that run builds main (stable)
+# and develop (beta, under /beta/) and publishes both.
+
+on:
+  push:
+    branches: ["develop"]
+    paths:
+      - "index.qmd"
+      - "README.md"
+      - "user_guide/**"
+      - "cyclic_if/**"
+      - "tracking/**"
+      - "walkthrough/**"
+      - "assets/**"
+      - "great-docs.yml"
+      - "packages/**/great-docs.yml"
+      - "packages/**/user_guide/**"
+      - "packages/**/assets/**"
+      - "packages/**/README.md"
+      - "scripts/build_docs.sh"
+      - "plugins/**"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run the Documentation workflow on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run docs-greatdocs.yml --repo "$GITHUB_REPOSITORY" --ref main

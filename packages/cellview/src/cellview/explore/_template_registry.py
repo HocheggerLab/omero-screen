@@ -42,7 +42,7 @@ _TEMPLATE_EXTENSIONS = ("*.ipynb", "*.py")
 
 # Pattern to match PLATE_IDS assignment (with optional type hint)
 _PLATE_IDS_PATTERN = re.compile(
-    r"^(PLATE_IDS\s*(?::\s*list\[int\]\s*)?=\s*)(\[.*?\])", re.MULTILINE
+    r"^([ \t]*PLATE_IDS\s*(?::\s*list\[int\]\s*)?=\s*)(\[.*?\])", re.MULTILINE
 )
 
 

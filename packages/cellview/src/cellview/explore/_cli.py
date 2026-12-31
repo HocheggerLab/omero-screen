@@ -1,9 +1,10 @@
 """CLI entry point for the explore feature.
 
-Copies a template notebook, injects plate IDs, then opens it in
+Copies a template notebook, injects plate IDs, then opens it in marimo,
 JupyterLab or VS Code. Optionally launches napari alongside.
 """
 
+import importlib.util
 import json
 import os
 import shutil
@@ -35,7 +36,7 @@ class ExploreTarget:
     legacy_path: Path
     plate_ids: list[int]
     label: str | int
-    fmt: str = "jupyter"  # "jupyter" or "marimo"
+    fmt: str = "marimo"  # "marimo" or "jupyter"
 
 
 def _resolve_experiment_plates(experiment: str | int) -> tuple[list[int], int]:
@@ -99,11 +100,15 @@ def launch_explore(
     """Copy a template notebook, inject plate IDs, and open it.
 
     Automatically detects the template format:
-    - ``.ipynb`` templates open in JupyterLab (or VS Code).
-    - ``.py`` templates open with ``marimo edit`` (or VS Code).
+    - ``.py`` templates (the built-in ``cellcycle``) open with
+      ``marimo edit`` (or VS Code).
+    - ``.ipynb`` templates open in JupyterLab (or VS Code); JupyterLab is
+      not a base dependency (``install.sh --notebooks`` adds it).
 
-    The ``CELLVIEW_EDITOR`` environment variable can override the default
-    editor (``"jupyter"`` or ``"marimo"``).  Setting ``code=True`` opens the
+    An existing notebook for the same plates is opened whichever format it
+    has, so notebooks made with an earlier Jupyter default keep opening.
+
+    ``CELLVIEW_EDITOR=vscode`` opens VS Code instead.  Setting ``code=True`` opens the
     entire ``~/.cellview/explore`` library in VS Code with the new notebook
     focused, so you can browse all past analyses alongside the new one.
 
@@ -127,6 +132,8 @@ def launch_explore(
     target = _resolve_target(
         plate_ids=plate_ids, experiment=experiment, fmt=tmpl.fmt
     )
+    if not fresh:
+        target = _prefer_existing_notebook(target)
 
     EXPLORE_DIR.mkdir(parents=True, exist_ok=True)
     _ensure_claude_assets(EXPLORE_DIR)
@@ -164,14 +171,14 @@ def launch_explore(
 def _resolve_target(
     plate_ids: list[int] | None,
     experiment: str | int | None,
-    fmt: str = "jupyter",
+    fmt: str = "marimo",
 ) -> ExploreTarget:
     """Resolve notebook, migration, and folder metadata for explore.
 
     Args:
         plate_ids: One or more plate IDs.
         experiment: Experiment name or ID.
-        fmt: Template format — ``"jupyter"`` (default) or ``"marimo"``.
+        fmt: Template format — ``"marimo"`` (default) or ``"jupyter"``.
     """
     ext = ".py" if fmt == "marimo" else ".ipynb"
 
@@ -208,6 +215,31 @@ def _resolve_target(
     sys.exit(1)
 
 
+def _prefer_existing_notebook(target: ExploreTarget) -> ExploreTarget:
+    """Return a target for an existing notebook in the other format, if any.
+
+    The per-plate notebook path does not depend on the template, only its
+    extension does. A notebook made earlier in the other format (e.g. a
+    ``.ipynb`` from before marimo became the default) is the user's work, so
+    it is opened rather than shadowed by a new one.
+    """
+    if target.notebook_path.exists():
+        return target
+    other_fmt, other_ext = (
+        ("jupyter", ".ipynb") if target.fmt == "marimo" else ("marimo", ".py")
+    )
+    other_path = target.notebook_path.with_suffix(other_ext)
+    if not other_path.exists():
+        return target
+    return ExploreTarget(
+        notebook_path=other_path,
+        legacy_path=target.legacy_path,
+        plate_ids=target.plate_ids,
+        label=target.label,
+        fmt=other_fmt,
+    )
+
+
 def _open_editor(target: ExploreTarget, *, code: bool) -> None:
     """Launch the appropriate editor for the resolved target.
 
@@ -217,7 +249,11 @@ def _open_editor(target: ExploreTarget, *, code: bool) -> None:
           workspace, then navigates directly to the notebook file via
           ``--goto``.  This lets you browse all past analyses in the sidebar.
     - format ``"marimo"`` → ``marimo edit <file>``
-    - default → ``jupyter lab <file>``
+    - format ``"jupyter"`` → ``jupyter lab <file>``, if JupyterLab is
+      installed; otherwise exit with a hint.
+
+    Both run as modules of this interpreter: the installer links only the
+    omero-screen commands onto the PATH, not ``marimo`` or ``jupyter``.
 
     Args:
         target: Resolved explore target carrying path and format.
@@ -236,12 +272,24 @@ def _open_editor(target: ExploreTarget, *, code: bool) -> None:
         return
 
     if target.fmt == "marimo":
-        subprocess.Popen(["marimo", "edit", str(target.notebook_path)])
+        subprocess.Popen(
+            [sys.executable, "-m", "marimo", "edit", str(target.notebook_path)]
+        )
         ui.info("Marimo editor starting...")
         return
 
-    # Default: JupyterLab
-    subprocess.Popen(["jupyter", "lab", str(target.notebook_path)])
+    if importlib.util.find_spec("jupyterlab") is None:
+        ui.error(
+            f"{target.notebook_path.name} is a Jupyter notebook, and "
+            "JupyterLab is not installed. Add it with the installer's "
+            "--notebooks option (curl ... | sh -s -- --notebooks), open "
+            "the notebook with --code (VS Code), or use a marimo template "
+            "(the default 'cellcycle')."
+        )
+        sys.exit(1)
+    subprocess.Popen(
+        [sys.executable, "-m", "jupyter", "lab", str(target.notebook_path)]
+    )
     ui.info("JupyterLab starting...")
 
 

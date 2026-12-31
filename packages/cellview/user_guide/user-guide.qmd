@@ -342,4 +342,4 @@ looks inconsistent when browsing.
 |---|---|
 | `DATABASE_PATH` | Path to the default DuckDB file. When set, this overrides the built-in default of `~/.cellview/cellview.duckdb`. You can still override this per-command with `--db`. |
 | `TEST_DATABASE` | Set to `true` to use a separate test database at `~/.cellview/cellview-test.duckdb`. Useful when trying out imports without affecting your production data. |
-| `CELLVIEW_EDITOR` | Controls which editor opens notebooks launched by `cellview explore`. Set to `vscode` to open in VS Code; leave unset to use JupyterLab. See [Exploring data](explore.qmd) for details. |
+| `CELLVIEW_EDITOR` | Controls which editor opens notebooks launched by `cellview explore`. Set to `vscode` to open in VS Code; leave unset to use marimo (or JupyterLab for a Jupyter notebook). See [Exploring data](explore.qmd) for details. |

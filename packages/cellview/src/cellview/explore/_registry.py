@@ -156,8 +156,10 @@ def _folder_path_from_name(folder_name: str) -> Path:
 
 def _iter_explore_notebooks() -> list[Path]:
     """Return every explore notebook in both flat and nested layouts."""
-    return (
-        list(EXPLORE_DIR.rglob("explore_*.ipynb"))
-        if EXPLORE_DIR.exists()
-        else []
-    )
+    if not EXPLORE_DIR.exists():
+        return []
+    return [
+        path
+        for pattern in ("explore_*.ipynb", "explore_*.py")
+        for path in EXPLORE_DIR.rglob(pattern)
+    ]

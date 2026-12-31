@@ -1,3 +1,9 @@
+## omero-screen-v0.12.0 (2026-12-14)
+
+### Feat
+
+- **deps**: move jupyter out of the runtime dependencies; explore defaults to marimo (#131)
+
 ## omero-screen-v0.11.0 (2026-12-12)
 
 ### Feat
