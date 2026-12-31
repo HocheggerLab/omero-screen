@@ -809,11 +809,15 @@ class TrackReviewWidget(QWidget):
         ):
             return
         self._auto, self._auto_state = result, state
-        self._prefill_outcome(
-            self.current.outcome if result is None else outcome_to_save(result)
-        )
-        self._update_verdicts()
-        self._show_details()
+        # A dock closed meanwhile has deleted the widgets.
+        with contextlib.suppress(RuntimeError):
+            self._prefill_outcome(
+                self.current.outcome
+                if result is None
+                else outcome_to_save(result)
+            )
+            self._update_verdicts()
+            self._show_details()
 
     def _points(self) -> list[tuple[int, float, float, int]]:
         if self.path_df is not None and len(self.path_df):

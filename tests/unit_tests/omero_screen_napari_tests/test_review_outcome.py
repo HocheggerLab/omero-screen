@@ -396,6 +396,20 @@ def test_outcome_the_queue_does_not_list_is_shown(ui: Any) -> None:
     assert ui.outcome.currentText() == "endocycle"
 
 
+def test_result_after_the_widget_is_closed_is_ignored(
+    ui: Any, qapp: Any
+) -> None:
+    """Closing the dock mid-recompute raises nothing, on success or failure."""
+    from qtpy.QtCore import QCoreApplication, QEvent
+
+    worker = ui.workers[-1]
+    ui.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    with pytest.raises(RuntimeError):
+        ui.outcome.currentText()
+    worker.finish(_outcome("no_mitosis"))
+    worker.fail()
+
 
 def test_one_well_is_followed_once_for_concurrent_requests(
     tmp_path: Path, follows: list[str], monkeypatch
