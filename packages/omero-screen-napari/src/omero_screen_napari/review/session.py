@@ -105,15 +105,20 @@ class ReviewSession:
     #: Cells opened by search that are not in the queue, by item id.
     adhoc: dict[str, ReviewItem] = field(init=False, default_factory=dict)
     #: Per well: the fate walker's input, and its last result with the
-    #: :meth:`CellSource.generation` it was computed at.
+    #: :meth:`CellSource.generation` queue spec and queued cells it was
+    #: computed with.
     _walker_input: dict[str, tuple[pd.DataFrame, Any]] = field(
         init=False, default_factory=dict, repr=False
     )
-    _fates: dict[str, tuple[int, Any]] = field(
+    _fates: dict[str, tuple[Any, Any]] = field(
         init=False, default_factory=dict, repr=False
     )
     _fates_lock: threading.Lock = field(
         init=False, default_factory=threading.Lock, repr=False
+    )
+    #: One at a time per well: a second request waits for the first's result.
+    _well_locks: dict[str, threading.Lock] = field(
+        init=False, default_factory=dict, repr=False
     )
 
     def __post_init__(self) -> None:
@@ -163,11 +168,7 @@ class ReviewSession:
 
     def reload_queue(self) -> None:
         """Re-read the queue file (the agent may have rewritten it)."""
-        spec = self.queue.spec
         self.queue = read_queue(self.queue_path)
-        if self.queue.spec != spec:  # another window: no outcome carries over
-            with self._fates_lock:
-                self._fates.clear()
 
     # -- items -------------------------------------------------------------
 
@@ -309,27 +310,39 @@ class ReviewSession:
             queue_settings,
         )
 
-        # Read before the log: an edit appended meanwhile bumps the
-        # generation, so a result computed without it is never reused.
-        generation = self.source.generation(well)
         with self._fates_lock:
-            cached = self._fates.get(well)
-        if cached is not None and cached[0] == generation:
-            return cached[1]
-        raw, walker = self._walker_inputs(well)
-        spec, params = queue_settings(self.queue.spec)
-        fates = follow_well(
-            raw,
-            well,
-            spec,
-            EditLog(self.edits_path),
-            params,
-            walker,
-            load_stored(self.queue.plate_id, well),
-        )
-        with self._fates_lock:
-            self._fates[well] = (generation, fates)
-        return fates
+            well_lock = self._well_locks.setdefault(well, threading.Lock())
+        with well_lock:
+            # Read before the log: an edit appended meanwhile bumps the
+            # generation, so a result computed without it is never reused.
+            # The queue is read once: it may be reloaded meanwhile.
+            queue = self.queue
+            births = bool(queue.spec.get("births"))
+            anchors = [
+                self.anchor(i.id)
+                for i in queue.items
+                if births and i.well == well
+            ]
+            key = (self.source.generation(well), queue.spec, anchors)
+            with self._fates_lock:
+                cached = self._fates.get(well)
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            raw, walker = self._walker_inputs(well)
+            spec, params = queue_settings(queue.spec)
+            fates = follow_well(
+                raw,
+                well,
+                spec,
+                EditLog(self.edits_path),
+                params,
+                walker,
+                load_stored(queue.plate_id, well),
+                anchors,
+            )
+            with self._fates_lock:
+                self._fates[well] = (key, fates)
+            return fates
 
     def _walker_inputs(self, well: str) -> tuple[pd.DataFrame, Any]:
         """The well's detections and the plate's walker, loaded once."""
