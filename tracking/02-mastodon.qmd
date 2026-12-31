@@ -50,7 +50,8 @@ In Fiji:
    ```
 
    for example `~/omero-cache/zarr/plate_4155.zarr/B/2/0`. Don't point at the
-   plate root or the well folder.
+   plate root or the well folder. (With several OMERO servers, the plate may be
+   under `~/omero-cache/servers/<server>/zarr/`.)
 3. Click **Detect datasets**, select the listed row, click **OK**, and save the
    BDV XML when asked.
 4. The image opens in BigDataViewer. `P` opens the side panel for per-channel

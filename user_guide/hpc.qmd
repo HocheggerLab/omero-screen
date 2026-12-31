@@ -10,8 +10,7 @@ other clusters will need its template adjusted.
 It works from the installed release and from a source checkout alike, and
 from any folder: the job runs the programs beside the script with the same
 Python that submitted it. Submit from your work space: the job script and its
-`.out` log are written there. If you also have a source checkout, don't submit
-the release from inside it, or the job picks up the checkout's `.env` files.
+`.out` log are written there.
 
 ```bash
 cd /mnt/lustre/users/<group>/$USER        # your work space

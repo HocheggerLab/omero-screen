@@ -70,6 +70,30 @@ Each well image is a `(T, C, Y, X)` array.
   complete, so an interrupted build leaves only whole wells. Clicking **Cache**
   again resumes where it stopped.
 
+### One folder per OMERO server
+
+Images and plates are cached by OMERO ID, and two servers can use the same ID
+for different images. The first server used with a cache folder therefore gets
+the layout above, and every other server (told apart by host name and port)
+the same layout under `servers/`:
+
+```text
+~/omero-cache/
+├── server.txt                    # the server that owns the top level
+├── images/  plates/  zarr/       # its cache
+└── servers/
+    └── localhost/                # a second server, e.g. a local test server
+        └── images/  plates/  zarr/
+```
+
+A cache made by an older version stays where it is and goes to the first
+server used that is not on your own machine (`localhost`, `127.x`). The size
+caps below apply to each server's folder.
+
+If you used a test server and production with the same cache folder before
+this, `images/`, `plates/` and `zarr/` can hold a few entries from the wrong
+server. They cannot be told apart; delete the three folders to be sure.
+
 ## Browsing a whole plate
 
 Because the canvas is stitched on disk and stored as a lazy, chunked pyramid,

@@ -111,6 +111,9 @@ OME-Zarr stores can also be opened directly by Fiji/Mastodon). Override it with
     └── registry.json    # tracks last-accessed times for LRU eviction
 ```
 
+A second OMERO server gets the same three folders under
+`~/omero-cache/servers/<server>/`, because OMERO IDs repeat across servers.
+
 > **Note:** The default location moved from the old hidden `~/.cache/omero_screen`
 > to the visible `~/omero-cache`. On the first run after upgrading you may see a
 > one-time log line noting this; rebuild plates in the new location (the old

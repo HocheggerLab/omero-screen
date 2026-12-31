@@ -10,6 +10,7 @@ Available modules:
 - images: Functions for creating and managing OMERO images.
 - map_anns: Functions for creating and managing OMERO map annotations.
 - message: Functions for handling OMERO messages.
+- server_folder: The cache folder of the configured OMERO server.
 - channels: Channel-name rules (role suffixes, PIP-FUCCI).
 
 Importing the package loads neither ``omero_screen`` nor the OMERO gateway

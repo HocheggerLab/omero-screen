@@ -43,9 +43,10 @@ services:
   #   docker compose --profile pipeline run --rm pipeline omero-screen --help
   #
   # Credentials come from a .env you supply at the repo root, mounted
-  # read-only. Note that omero_screen loads it with override=True, so the FILE
-  # WINS over any -e flag or `environment:` entry — to talk to the compose
-  # server the file must itself say `HOST=omeroserver`, not localhost.
+  # read-only. It only fills in what is not set: an -e flag or `environment:`
+  # entry WINS over the file. To talk to the compose server, set
+  # `HOST=omeroserver` (not localhost) in the file or with
+  # `-e HOST=omeroserver`.
   pipeline:
     profiles: ["pipeline"]
     build:

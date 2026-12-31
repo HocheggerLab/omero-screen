@@ -36,12 +36,15 @@ user config: `USERNAME`, `PASSWORD`, `HOST`, optionally `DATABASE_PATH`,
 `OMERO_SCREEN_CACHE_PATH`. They hold the password in plain text; never print
 one or paste it anywhere.
 
-Give the checkout its own CellView database and image cache
-(`DATABASE_PATH`, `OMERO_SCREEN_CACHE_PATH` in `.env.development`): the cache
-is keyed by image ID, not server, so a test server and production can collide.
+Variables set in the shell beat the `.env` file.
 
-A release run inside the checkout folder picks up the checkout's `.env` files;
-run the release from elsewhere.
+Give the checkout its own CellView and training databases (`DATABASE_PATH`,
+`OMERO_SCREEN_TRAINING_DB` in `.env.development`). The image cache needs no
+separate path: each OMERO server has its own folder in it.
+
+An installed release ignores `.env` files, also inside the checkout, unless
+`--env <name>` or `OMERO_SCREEN_PROJECT_ROOT` asks for one. `omero-screen
+doctor` shows which copy runs, from where, and the `.env` file it read.
 
 ## Quality and tests
 
