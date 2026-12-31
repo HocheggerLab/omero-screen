@@ -56,10 +56,16 @@ def docker(monkeypatch: pytest.MonkeyPatch) -> FakeDocker:
 
 def test_compose_file_is_packaged_with_a_fixed_project_name() -> None:
     text = local_server.compose_file().read_text()
-    assert "name: omero-screen" in text
+    assert f"\nname: {local_server.PROJECT}\n" in text
     for service in ("database:", "omeroserver:", "omeroweb:"):
         assert service in text
     assert '"4080:4080"' in text
+
+
+def test_project_is_not_the_one_of_a_checkout() -> None:
+    """`server remove` deletes volumes: it must not share the dev stack's."""
+    assert local_server.PROJECT == "omero-screen-local"
+    assert local_server.SERVER_CONTAINER == "omero-screen-local-omeroserver-1"
 
 
 def test_start_brings_the_stack_up_once(docker: FakeDocker) -> None:

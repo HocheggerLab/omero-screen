@@ -2,9 +2,9 @@
 
 The server is the Compose stack in ``compose.yml`` beside this module:
 PostgreSQL, OMERO.server on port 4064 and OMERO.web on port 4080, with the
-login ``root`` / ``omero``. Developers use the same stack as their test
-server (``scripts/manage_test_server.sh``), so its fixed project name keeps
-one set of containers and volumes however it is started.
+login ``root`` / ``omero``. Its project name must stay different from
+``omero-screen``, the name a checkout's own ``docker-compose.yml`` gets from
+its folder: sharing it would let :func:`remove` delete a developer's data.
 
 Everything here shells out to ``docker compose`` (or the older
 ``docker-compose``); nothing needs Docker's Python SDK.
@@ -21,7 +21,7 @@ from importlib import resources
 from pathlib import Path
 
 #: Compose project name, also set inside ``compose.yml``.
-PROJECT = "omero-screen"
+PROJECT = "omero-screen-local"
 #: The OMERO.server container (for ``docker cp`` / ``docker exec``).
 SERVER_CONTAINER = f"{PROJECT}-omeroserver-1"
 HOST = "localhost"
@@ -206,7 +206,8 @@ def start() -> bool:
     if "omeroserver" not in running and port_open():
         raise DockerError(
             f"Port {PORT} is in use by another program (another OMERO "
-            "server?). Stop it and try again."
+            "server? `docker ps` lists those in Docker). Stop it and try "
+            "again."
         )
     compose("up", "-d")
     return True

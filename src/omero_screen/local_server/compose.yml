@@ -8,8 +8,10 @@
 # the official openmicroscopy images are amd64-only.
 
 # Fixed project name: containers and volumes are the same whichever folder or
-# command starts the server (omero-screen-omeroserver-1, omero-screen_omero).
-name: omero-screen
+# command starts the server (omero-screen-local-omeroserver-1,
+# omero-screen-local_omero). Not `omero-screen`: that is the project of a
+# checkout's docker-compose.yml, whose data `server remove` must never touch.
+name: omero-screen-local
 
 services:
   database:
