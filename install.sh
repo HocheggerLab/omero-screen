@@ -27,6 +27,9 @@
 #                          update keeps the choice of the install it replaces.
 #   UV_HTTP_TIMEOUT        download timeout in seconds (default here: 300; a
 #                          cluster proxy can be too slow for uv's own 30)
+#   UV_LINK_MODE           how uv puts packages in place (default here: copy
+#                          if the install and uv's cache are on different
+#                          filesystems, where uv cannot hardlink)
 #   UV_COMPILE_BYTECODE_TIMEOUT  per-file compile timeout in seconds (default
 #                          here: 600; uv's own 60 is too short on a busy
 #                          cluster filesystem)
@@ -44,7 +47,7 @@ set -eu
 REPO="HocheggerLab/omero-screen"
 HOME_DIR="${OMERO_SCREEN_HOME:-$HOME/.local/share/omero-screen}"
 # Commands linked onto the PATH.
-COMMANDS="omero-screen omero-screen-export omero-screen-sbatch omero-screen-images omero-train cellview cellclass cellclass-train cellclass-dataset cellclass-extract napari"
+COMMANDS="omero-screen omero-screen-python omero-screen-export omero-screen-sbatch omero-screen-images omero-train cellview cellclass cellclass-train cellclass-dataset cellclass-extract napari"
 
 say() { printf '%s\n' "==> $*"; }
 die() { printf '%s\n' "error: $*" >&2; exit 1; }
@@ -269,6 +272,27 @@ if [ "${FETCH:-0}" = 1 ] || [ ! -f "$TARGET/uv.lock" ]; then
     mv "$TMP/src" "$TARGET"
 fi
 
+# uv hardlinks packages from its cache, which only works within a filesystem;
+# across two it warns about it and copies. Ask for the copy, so the user sees
+# a plain explanation instead of a warning.
+device_of() {
+    path="$1"   # the folder may not exist yet: take its nearest parent
+    while [ ! -e "$path" ] && [ "$path" != / ] && [ "$path" != . ]; do path=$(dirname "$path"); done
+    stat -c %d "$path" 2>/dev/null || stat -f %d "$path" 2>/dev/null || true   # GNU, then BSD/macOS
+}
+if [ -z "${UV_LINK_MODE:-}" ]; then
+    CACHE_DIR=$(uv cache dir 2>/dev/null || true)
+    if [ -n "$CACHE_DIR" ]; then
+        CACHE_DEVICE=$(device_of "$CACHE_DIR")
+        HOME_DEVICE=$(device_of "$HOME_DIR")
+        if [ -n "$CACHE_DEVICE" ] && [ -n "$HOME_DEVICE" ] && [ "$CACHE_DEVICE" != "$HOME_DEVICE" ]; then
+            UV_LINK_MODE=copy
+            export UV_LINK_MODE
+            say "The install ($HOME_DIR) and uv's cache ($CACHE_DIR) are on different filesystems: copying the packages, which is slower (UV_CACHE_DIR moves the cache)"
+        fi
+    fi
+fi
+
 # 3. Install exactly the locked versions (with the napari GUI unless
 # headless), without dev tools
 say "Installing packages (a few minutes the first time)"
@@ -281,6 +305,13 @@ say "Compiling Python files for a faster start (quiet; minutes on a laptop, up t
 # shellcheck disable=SC2086
 (cd "$TARGET" && uv sync --frozen --no-default-groups $UV_GROUPS --compile-bytecode) \
     || die "compiling failed (see above); run the installer again: the packages stay installed"
+# The install's Python, for scripts and for Claude. A script, not a link: Python
+# started through a link outside the venv would not find the venv's packages.
+cat > "$TARGET/.venv/bin/omero-screen-python" <<EOF
+#!/bin/sh
+exec "$TARGET/.venv/bin/python" "\$@"
+EOF
+chmod +x "$TARGET/.venv/bin/omero-screen-python"
 PREVIOUS=$(readlink "$HOME_DIR/current" 2>/dev/null || true)
 ln -sfn "$TARGET" "$HOME_DIR/current"
 

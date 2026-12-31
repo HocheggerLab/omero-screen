@@ -35,11 +35,13 @@ UV = """#!/bin/sh
 # Stub uv: sync makes a venv with a fake omero-screen that logs its arguments.
 case "$1" in
     tool) [ "$2" = dir ] && printf '%s\\n' "$FAKE/bin" ;;
+    cache) [ "$2" = dir ] && printf '%s\\n' "$FAKE/uv-cache/not/there/yet" ;;
     sync)
-        echo "$* UV_COMPILE_BYTECODE_TIMEOUT=$UV_COMPILE_BYTECODE_TIMEOUT UV_HTTP_TIMEOUT=$UV_HTTP_TIMEOUT" >> "$FAKE/uv.log"
+        echo "$* UV_LINK_MODE=${UV_LINK_MODE:-unset} UV_COMPILE_BYTECODE_TIMEOUT=$UV_COMPILE_BYTECODE_TIMEOUT UV_HTTP_TIMEOUT=$UV_HTTP_TIMEOUT" >> "$FAKE/uv.log"
         mkdir -p .venv/bin
         printf '#!/bin/sh\\necho "$@" >> "%s/omero-screen.log"\\n' "$FAKE" > .venv/bin/omero-screen
-        chmod +x .venv/bin/omero-screen
+        printf '#!/bin/sh\\necho "venv python: $@"\\n' > .venv/bin/python
+        chmod +x .venv/bin/omero-screen .venv/bin/python
         case "$*" in *"--group gui"*)
             printf '#!/bin/sh\\n' > .venv/bin/napari; chmod +x .venv/bin/napari ;;
         esac ;;
@@ -386,3 +388,45 @@ def test_a_bad_notebooks_value_is_refused(fake: Path) -> None:
     result = _run(fake, OMERO_SCREEN_NOTEBOOKS="yes")
     assert result.returncode != 0
     assert "must be 0 or 1" in result.stderr
+
+
+def test_links_the_python_of_the_install(fake: Path) -> None:
+    assert _run(fake).returncode == 0
+    python = fake / "bin" / "omero-screen-python"
+    out = subprocess.run(
+        [python, "-c", "a  b"], capture_output=True, text=True, check=True
+    )
+    assert out.stdout == "venv python: -c a  b\n"
+    assert _run(fake, "--uninstall").returncode == 0
+    assert not python.is_symlink()
+
+
+def _cache_on_another_filesystem(fake: Path) -> None:
+    """A stub ``stat`` that puts uv's cache on its own device."""
+    (fake / "uv-cache").mkdir()
+    stat = fake / "stubs" / "stat"
+    stat.write_text(
+        '#!/bin/sh\ncase "$3" in */uv-cache*) echo 1 ;; *) echo 2 ;; esac\n'
+    )
+    stat.chmod(0o755)
+
+
+def test_packages_are_copied_across_filesystems(fake: Path) -> None:
+    _cache_on_another_filesystem(fake)
+    result = _run(fake)
+    assert result.returncode == 0, result.stderr
+    assert "UV_LINK_MODE=copy" in _sync_args(fake)
+    assert "different filesystems" in result.stdout
+
+
+def test_uv_chooses_the_link_mode_on_one_filesystem(fake: Path) -> None:
+    result = _run(fake)
+    assert result.returncode == 0, result.stderr
+    assert "UV_LINK_MODE=unset" in _sync_args(fake)
+    assert "different filesystems" not in result.stdout
+
+
+def test_the_users_link_mode_wins(fake: Path) -> None:
+    _cache_on_another_filesystem(fake)
+    assert _run(fake, UV_LINK_MODE="symlink").returncode == 0
+    assert "UV_LINK_MODE=symlink" in _sync_args(fake)
