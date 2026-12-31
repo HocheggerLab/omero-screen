@@ -237,3 +237,16 @@ def test_on_wsl_reads_the_kernel_version(tmp_path: Path) -> None:
     version.write_text("Linux version 6.8.0-49-generic")
     assert not local_server.on_wsl(version)
     assert not local_server.on_wsl(tmp_path / "missing")
+
+
+def test_wait_until_ready_looks_can_login_up_when_called(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stubbing ``can_login`` must keep tests off a real server on 4064."""
+    logins: list[bool] = []
+    monkeypatch.setattr(local_server, "port_open", lambda *a, **k: True)
+    monkeypatch.setattr(
+        local_server, "can_login", lambda: not logins.append(True)
+    )
+    local_server.wait_until_ready(timeout=1)
+    assert logins == [True]

@@ -163,17 +163,20 @@ def can_login() -> bool:
 def wait_until_ready(
     timeout: float = 600,
     poll: float = 5,
-    ready: Callable[[], bool] = can_login,
+    ready: Callable[[], bool] | None = None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
     """Wait until OMERO accepts a login.
 
     A first start initialises the database and takes a minute or two.
+    ``ready`` defaults to :func:`can_login`.
 
     Raises:
         DockerError: If it is not ready within ``timeout`` seconds.
     """
+    if ready is None:
+        ready = can_login
     end = clock() + timeout
     while clock() < end:
         if port_open() and ready():
