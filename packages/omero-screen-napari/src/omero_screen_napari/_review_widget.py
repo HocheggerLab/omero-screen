@@ -77,6 +77,7 @@ import os
 import re
 from collections.abc import Callable
 from functools import partial
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -157,6 +158,11 @@ NUCLEI_LAYER = "nuclei"
 QUEUE_ENV = "OMERO_SCREEN_REVIEW_QUEUE"
 DB_ENV = "OMERO_SCREEN_REVIEW_DB"
 REVIEW_ID = re.compile(r"^([A-Za-z]+\d+)-t(\d+)-L(\d+)$")
+#: Why a verdict cannot be saved yet.
+WAIT_TEXT = (
+    "The automatic outcome is being recomputed after edits: "
+    "wait a moment, or choose the outcome yourself."
+)
 QUEUE_FILTERS = ("all", "open", "unsure", "reviewed", "proposals")
 
 
@@ -190,8 +196,11 @@ class TrackReviewWidget(QWidget):
         # what the outcome box was last pre-filled with: a different value
         # there is the reviewer's choice and is never overwritten.
         self._auto: Any = None
+        self._auto_state = "done"  # pending | done | failed
         self._prefilled = ""
+        self._chosen = False  # the reviewer picked, maybe the same value
         self._outcome_gen = 0
+        self._focus_back: QPushButton | None = None
 
         self.settings = QSettings("omero-screen", "track-review")
         self.watcher = QFileSystemWatcher(self)
@@ -270,13 +279,16 @@ class TrackReviewWidget(QWidget):
 
         # -- verdict ------------------------------------------------------------
         self.outcome = QComboBox()
+        self.outcome.activated.connect(self._on_outcome_picked)
         self.note = QLineEdit()
         self.note.setPlaceholderText("note (also the reason for an edit)")
         verdicts = QHBoxLayout()
+        self.verdict_btns: list[QPushButton] = []
         for verdict in ("accept", "correct", "reject", "unsure"):
             btn = QPushButton(verdict.capitalize())
             btn.clicked.connect(lambda _=False, v=verdict: self.decide(v))
             verdicts.addWidget(btn)
+            self.verdict_btns.append(btn)
         self.status = QLabel("")
 
         # -- repair controls (shown in the Repair window) ----------------------
@@ -663,7 +675,6 @@ class TrackReviewWidget(QWidget):
         self._disarm()
         self._clear_staged()
         self.note.clear()
-        self._auto = None
         self._prefill_outcome(item.outcome, force=True)
         t = item.frame if frame is None else frame
         self._outline_centre = t  # trace the outline outwards from here
@@ -691,55 +702,103 @@ class TrackReviewWidget(QWidget):
         # a split or its undo shows in the current frame at once.
         self._apply_nuclei()
         self._draw_path()
+        self._recompute_outcome()
         self._show_details()
         self._refresh_log()
         self._update_isolation()
         self._sync_track_view()
-        self._recompute_outcome()
+
+    def _show_outcome(self, outcome: str) -> None:
+        """Set the outcome box."""
+        self.outcome.setCurrentText(outcome)
+
+    def _outcome_is_chosen(self) -> bool:
+        """Whether the outcome box holds the reviewer's choice, not a pre-fill."""
+        return self._chosen or self.outcome.currentText() != self._prefilled
+
+    def _on_outcome_picked(self, _index: int) -> None:
+        self._chosen = True
+        self._update_verdicts()
 
     def _prefill_outcome(self, outcome: str, force: bool = False) -> None:
         """Pre-fill the outcome box, unless the reviewer has changed it."""
-        if not force and self.outcome.currentText() != self._prefilled:
+        if not force and self._outcome_is_chosen():
             return
-        self.outcome.setCurrentText(outcome)
-        self._prefilled = self.outcome.currentText()
+        self._show_outcome(outcome)
+        self._prefilled, self._chosen = outcome, False
+
+    def _verdict_waits(self) -> bool:
+        """Whether a verdict now would save an outcome that is being recomputed."""
+        return self._auto_state == "pending" and not self._outcome_is_chosen()
+
+    def _update_verdicts(self) -> None:
+        waits = self._verdict_waits()
+        for btn in self.verdict_btns:
+            if waits and btn.hasFocus():
+                # Qt would pass the focus on to the search field, where the
+                # next verdict key would be typed as text.
+                self.setFocus()
+                self._focus_back = btn
+            btn.setEnabled(not waits)
+            btn.setToolTip(WAIT_TEXT if waits else "")
+        if not waits and self._focus_back is not None:
+            if self.hasFocus():
+                self._focus_back.setFocus()
+            self._focus_back = None
 
     def _recompute_outcome(self) -> None:
         """Recompute the automatic outcome on the curated track, off the GUI thread.
 
         The queue's outcome predates every edit (#117); following the well
         again takes ~2 s, so a worker does it and a newer request (another
-        cell, another edit) supersedes an older one.
+        cell, another edit) supersedes an older one. Until it returns, only
+        an outcome the reviewer chose can be saved.
         """
         if self.session is None or self.current is None:
             return
         self._outcome_gen += 1
         gen, item_id = self._outcome_gen, self.current.id
         session = self.session
+        self._auto = None
+        if not session.queue.spec:  # nothing to follow: the queue's stands
+            self._on_outcome(gen, item_id, None)
+            return
+        self._auto_state = "pending"
+        self._update_verdicts()
 
         def compute() -> Any:
             return session.automatic_outcome(item_id)
 
-        worker = create_worker(compute)
-        worker.returned.connect(partial(self._on_outcome, gen, item_id))
-        worker.errored.connect(
-            lambda err: logger.warning(
+        def failed(err: Any) -> None:
+            logger.warning(
                 f"Track review {item_id}: automatic outcome not recomputed: {err}"
             )
-        )
+            self._on_outcome(gen, item_id, None, state="failed")
+
+        worker = create_worker(compute)
+        worker.returned.connect(partial(self._on_outcome, gen, item_id))
+        worker.errored.connect(failed)
         worker.start()
 
-    def _on_outcome(self, gen: int, item_id: str, result: Any) -> None:
-        """Show a recomputed outcome if it is still for the cell on screen."""
+    def _on_outcome(
+        self, gen: int, item_id: str, result: Any, state: str = "done"
+    ) -> None:
+        """Show a recomputed outcome if it is still for the cell on screen.
+
+        Without a result (``None``) the queue's own outcome is pre-filled, and
+        the details line says that it was not recomputed.
+        """
         if (
             gen != self._outcome_gen
             or self.current is None
             or self.current.id != item_id
         ):
             return
-        self._auto = result
-        if result is not None:
-            self._prefill_outcome(result.outcome)
+        self._auto, self._auto_state = result, state
+        self._prefill_outcome(
+            self.current.outcome if result is None else result.outcome
+        )
+        self._update_verdicts()
         self._show_details()
 
     def _points(self) -> list[tuple[int, float, float, int]]:
@@ -992,7 +1051,7 @@ class TrackReviewWidget(QWidget):
         where = "" if it.id in self._ids() else " · <i>not in the queue</i>"
         self.details.setText(
             f"<b>{it.id}</b>{where} — {it.reason or '–'} · "
-            f"automatic: {automatic_text(it.outcome, self._auto)}<br>"
+            f"automatic: {automatic_text(it.outcome, self._auto, self._auto_state)}<br>"
             f"{span}breaks at: {breaks}<br><i>{it.question}</i>"
         )
 
@@ -1638,7 +1697,7 @@ class TrackReviewWidget(QWidget):
         """Stage excluding the cell; the note (or outcome) is the reason."""
         reason = (
             self.note.text().strip()
-            or self.outcome.currentText()
+            or ("" if self._verdict_waits() else self.outcome.currentText())
             or "excluded"
         )
         self._stage_edit(
@@ -1775,6 +1834,9 @@ class TrackReviewWidget(QWidget):
         """Record a verdict on the current cell; in the queue, move to the next one."""
         if self.session is None or self.current is None:
             notifications.show_warning("Select a cell first.")
+            return
+        if self._verdict_waits():  # the keys get here with the buttons off
+            notifications.show_warning(WAIT_TEXT)
             return
         # Accepting the cell as shown confirms whatever was applied to it.
         self.session.confirm_applied(self.current.id)
@@ -2128,20 +2190,28 @@ def _row(widgets: list[Any]) -> QHBoxLayout:
     return h
 
 
-def automatic_text(queued: str, recomputed: Any) -> str:
-    """The automatic outcome for the details line.
+def automatic_text(queued: str, recomputed: Any, state: str = "done") -> str:
+    """The automatic outcome for the details line (rich text).
 
     Args:
         queued: The outcome in ``queue.json``, computed before any edit.
         recomputed: The outcome on the curated track now
-            (:meth:`ReviewSession.automatic_outcome`), or ``None`` if not
-            (yet) known.
+            (:meth:`ReviewSession.automatic_outcome`), or ``None`` if there
+            is none.
+        state: ``pending`` while it is recomputed, ``failed`` if that raised,
+            else ``done``.
     """
-    if recomputed is None or recomputed.outcome == queued:
-        return queued or "–"
-    return (
-        f"{recomputed.outcome} (queue: {queued or '–'}, updated after edits)"
-    )
+    queue = f"queue: {escape(queued) or '–'}"
+    if state == "pending":
+        return f"recomputing… ({queue})"
+    if state == "failed":
+        return f"recompute failed, showing the queue's own ({queue})"
+    if recomputed is None:
+        return f"not recomputed ({queue})"
+    now = escape(recomputed.outcome)
+    if recomputed.outcome == queued:
+        return now or "–"
+    return f"{now} ({queue}, updated after edits)"
 
 
 def _verdict_text(decision: Any) -> str:
