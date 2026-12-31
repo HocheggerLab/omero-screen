@@ -15,3 +15,23 @@ Remove as much as you like; each step is independent.
 
 `test-data --remove` only touches plates in the demo screens (*OmeroScreen
 demo IF*, *OmeroScreen demo 4i*) on the local server. It lists them and asks before deleting.
+
+## From an early beta
+
+The local server's containers and volumes are named `omero-screen-local…`.
+Early beta versions used `omero-screen…` instead, and `omero-screen server`
+no longer manages those. If that server still runs, stop it (its data is kept),
+then start the new one and load the example plates again:
+
+```bash
+docker stop omero-screen-omeroweb-1 omero-screen-omeroserver-1 omero-screen-database-1
+omero-screen server start
+omero-screen test-data
+```
+
+::: {.callout-warning}
+The old volumes, `omero-screen_omero` and `omero-screen_database`, have the
+same names as those of a developer's OMERO server started from a clone of the
+repository. Delete them only if you are sure they hold nothing but the example
+plates; leaving them costs only disk space.
+:::

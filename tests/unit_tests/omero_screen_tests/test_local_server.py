@@ -56,10 +56,19 @@ def docker(monkeypatch: pytest.MonkeyPatch) -> FakeDocker:
 
 def test_compose_file_is_packaged_with_a_fixed_project_name() -> None:
     text = local_server.compose_file().read_text()
-    assert "name: omero-screen" in text
+    assert f"\nname: {local_server.PROJECT}\n" in text
     for service in ("database:", "omeroserver:", "omeroweb:"):
         assert service in text
-    assert '"4080:4080"' in text
+    for port in (4063, 4064, 4080):  # root/omero: this machine only
+        assert (
+            f'"${{OMERO_SCREEN_SERVER_BIND:-127.0.0.1}}:{port}:{port}"' in text
+        )
+
+
+def test_project_is_not_the_one_of_a_checkout() -> None:
+    """`server remove` deletes volumes: it must not share the dev stack's."""
+    assert local_server.PROJECT == "omero-screen-local"
+    assert local_server.SERVER_CONTAINER == "omero-screen-local-omeroserver-1"
 
 
 def test_start_brings_the_stack_up_once(docker: FakeDocker) -> None:
@@ -237,3 +246,16 @@ def test_on_wsl_reads_the_kernel_version(tmp_path: Path) -> None:
     version.write_text("Linux version 6.8.0-49-generic")
     assert not local_server.on_wsl(version)
     assert not local_server.on_wsl(tmp_path / "missing")
+
+
+def test_wait_until_ready_looks_can_login_up_when_called(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stubbing ``can_login`` must keep tests off a real server on 4064."""
+    logins: list[bool] = []
+    monkeypatch.setattr(local_server, "port_open", lambda *a, **k: True)
+    monkeypatch.setattr(
+        local_server, "can_login", lambda: not logins.append(True)
+    )
+    local_server.wait_until_ready(timeout=1)
+    assert logins == [True]

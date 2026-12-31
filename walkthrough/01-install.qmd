@@ -115,5 +115,5 @@ so add `--profile local` to the commands in this walkthrough, or switch with
 | `needs Docker running` | Start Docker Desktop (or `colima start`, or `sudo systemctl start docker` on Linux) and run the installer again. |
 | `your user may not use Docker` | Linux: `sudo usermod -aG docker $USER`, log out and in, run again. |
 | `WSL integration` | Windows: enable Ubuntu in Docker Desktop → Settings → Resources → WSL integration. |
-| `Port 4064 is in use` | Another OMERO server is running on this machine; stop it first. |
+| `Port 4064 is in use` | Another OMERO server is running on this machine; stop it first (`docker ps` lists those in Docker). If you tried an early beta, it may be that version's server: see [Clean up](cleanup.qmd#from-an-early-beta). |
 | `omero-screen: command not found` | Open a new terminal, or run `source ~/.profile`. |

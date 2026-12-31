@@ -63,13 +63,21 @@ the version and tags it; never run `cz bump` by hand.
 ## Test OMERO server
 
 A throwaway OMERO + Postgres in Docker on **127.0.0.2:4064** (`root`/`omero`),
-separate from any other OMERO on 127.0.0.1.
+with its own data (compose project `omero-screen-test`), separate from the dev
+server (`docker-compose.yml`) and from `omero-screen server`.
 
 ```bash
 sudo ifconfig lo0 alias 127.0.0.2          # macOS, once per boot
 ./scripts/manage_test_server.sh start|stop|status|restart
-./scripts/load_plates.sh -d /path/to/plates -x
+./scripts/load_plates.sh -s -d /path/to/plates -x   # host: 127.0.0.2
 ```
+
+Without `-s`, `load_plates.sh` imports into `localhost`, the dev server.
+
+If `start` says a container already uses the port, that is usually the dev
+server published on all interfaces. Ask the user before restarting it with
+`OMERO_DEV_BIND=127.0.0.1 docker compose up -d database omeroserver`: other machines can
+then no longer reach it.
 
 (`scripts/download_sample_data.py` fetches the omero-screen-plots example CSV,
 not plates.)
