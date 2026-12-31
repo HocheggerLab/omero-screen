@@ -38,9 +38,9 @@ class WellContextError(ValueError):
 
 def well_source(plate_id: int) -> WellSource:
     """Return where :func:`load_well_context` reads ``plate_id`` from."""
-    from omero_screen_napari.zarr_cache import plate_zarr_path
+    from omero_screen_napari.zarr_cache import plate_zarr_exists
 
-    return "zarr" if plate_zarr_path(plate_id).exists() else "fields"
+    return "zarr" if plate_zarr_exists(plate_id) else "fields"
 
 
 def load_well_context(

@@ -74,7 +74,11 @@ from omero_screen_napari.zarr_cache.eviction import (
     estimate_plate_size_bytes,
     transient_pin,
 )
-from omero_screen_napari.zarr_cache.paths import plate_zarr_path
+from omero_screen_napari.zarr_cache.paths import (
+    REMOTE_ENV,
+    plate_zarr_path,
+    remote_root,
+)
 from omero_screen_napari.zarr_cache.registry import ZarrPlateEntry, upsert
 from omero_screen_napari.zarr_cache.rounds import (
     RoundGroup,
@@ -109,6 +113,10 @@ _TRANSIENT_OMERO_ERRORS: tuple[type[BaseException], ...] = (
     Ice.ObjectNotExistException,
     RuntimeError,
 )
+
+
+class RemoteCacheError(RuntimeError):
+    """A build was asked for while the cache is read from a remote machine."""
 
 
 def _retry_transient_omero[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
@@ -838,6 +846,12 @@ def build_plate_zarr(
         ValueError: if ``round_group`` is not buildable, or names a different
             master than ``plate_id``.
     """
+    if (remote := remote_root()) is not None:
+        raise RemoteCacheError(
+            f"The zarr cache is read from {remote} ({REMOTE_ENV}); build it "
+            "on that machine, e.g. `omero-screen-images cache build "
+            f"{plate_id}`, or unset {REMOTE_ENV} to build a local cache."
+        )
     if round_group is not None:
         if round_group.master_plate_id != plate_id:
             raise ValueError(

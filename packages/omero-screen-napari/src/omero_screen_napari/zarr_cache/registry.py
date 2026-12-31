@@ -36,7 +36,13 @@ from typing import Any
 
 from loguru import logger
 
-from omero_screen_napari.zarr_cache.paths import registry_path
+from omero_screen_napari.zarr_cache.paths import (
+    is_remote,
+    read_remote_text,
+    registry_location,
+    registry_path,
+    remote_root,
+)
 
 
 def _now_iso() -> str:
@@ -97,18 +103,35 @@ class ZarrPlateEntry:
 
 
 def load_registry() -> dict[int, ZarrPlateEntry]:
-    """Read the registry from disk. Returns an empty dict if missing or corrupt."""
-    path = registry_path()
-    if not path.exists():
-        return {}
-    try:
-        with path.open("r", encoding="utf-8") as fh:
-            raw = json.load(fh)
-    except (OSError, json.JSONDecodeError):
-        logger.warning(
-            f"Zarr registry {path} could not be read; treating as empty"
-        )
-        return {}
+    """Read the registry. Returns an empty dict if missing or corrupt.
+
+    With a remote cache (``OMERO_SCREEN_ZARR_REMOTE``) the registry is the
+    remote machine's, fetched over HTTP; it is never written from here.
+    """
+    location = registry_location()
+    if is_remote(location):
+        text = read_remote_text(location)
+        if text is None:
+            return {}
+        try:
+            raw = json.loads(text)
+        except json.JSONDecodeError:
+            logger.warning(
+                f"Zarr registry {location} could not be read; treating as empty"
+            )
+            return {}
+    else:
+        path = registry_path()
+        if not path.exists():
+            return {}
+        try:
+            with path.open("r", encoding="utf-8") as fh:
+                raw = json.load(fh)
+        except (OSError, json.JSONDecodeError):
+            logger.warning(
+                f"Zarr registry {path} could not be read; treating as empty"
+            )
+            return {}
     plates = raw.get("plates", {})
     return {
         int(plate_id): ZarrPlateEntry.from_dict(entry)
@@ -117,7 +140,14 @@ def load_registry() -> dict[int, ZarrPlateEntry]:
 
 
 def _save_registry(entries: dict[int, ZarrPlateEntry]) -> None:
-    """Atomic write of the registry via temp file + os.replace."""
+    """Atomic write of the registry via temp file + os.replace.
+
+    A no-op with a remote cache: the remote machine owns its registry
+    (recency and pins of a remote store are not tracked from here).
+    """
+    if remote_root() is not None:
+        logger.debug("Remote zarr cache: registry not written locally")
+        return
     path = registry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {

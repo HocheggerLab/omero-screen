@@ -26,7 +26,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from omero_screen_napari.zarr_cache.paths import plate_zarr_path
+from omero_screen_napari.zarr_cache.paths import plate_zarr_path, remote_root
 from omero_screen_napari.zarr_cache.registry import (
     find_group,
     list_pinned,
@@ -180,8 +180,14 @@ def evict_plate(plate_id: int) -> int:
     ID (``registry.find_group(plate_id).plate_id``) to evict a 4i store.
 
     Returns the number of bytes reclaimed. Pinned plates, and member IDs, are
-    skipped with a warning (returns 0).
+    skipped with a warning (returns 0). With a remote cache nothing is
+    evicted from here (returns 0): the stores are the remote machine's.
     """
+    if remote_root() is not None:
+        logger.warning(
+            f"Not evicting plate {plate_id}: the zarr cache is remote"
+        )
+        return 0
     if is_pinned(plate_id):
         logger.warning(f"Skipping eviction of pinned plate {plate_id}")
         return 0
@@ -229,6 +235,8 @@ def enforce_size_cap(
             exceeds the cap. Caller should surface this to the user
             rather than silently destroying the cache.
     """
+    if remote_root() is not None:
+        return []  # the remote machine owns the stores and their space
     cap = cap_bytes if cap_bytes is not None else get_cap_bytes()
     if extra_bytes > cap:
         raise ZarrCacheTooSmall(

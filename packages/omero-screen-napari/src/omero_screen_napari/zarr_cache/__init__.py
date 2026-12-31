@@ -10,7 +10,7 @@ Design notes:
 * The cache is **single-user, single-process**. No cross-process locking.
 * It is **bounded and self-managing** via LRU eviction (see ``eviction.py``).
 * The link between a measurement row and its pixels is a filesystem
-  derivation (``plate_zarr_path(plate_id).exists()``) — there is no
+  derivation (``plate_zarr_exists(plate_id)``) — there is no
   ``zarr_plates`` table in CellView. Eviction never touches CellView.
 """
 
@@ -42,8 +42,11 @@ from omero_screen_napari.zarr_cache.eviction import (
 )
 from omero_screen_napari.zarr_cache.paths import (
     ZARR_ROOT,
+    plate_zarr_exists,
+    plate_zarr_location,
     plate_zarr_path,
     registry_path,
+    remote_root,
 )
 from omero_screen_napari.zarr_cache.reader import (
     cached_wells,
@@ -86,10 +89,13 @@ __all__ = [
     "pin_plate",
     "pinned_plate_ids",
     "plate_info",
+    "plate_zarr_exists",
+    "plate_zarr_location",
     "plate_zarr_path",
     "prepare",
     "read_well",
     "registry_path",
+    "remote_root",
     "remove",
     "resolve_to_zarr",
     "unpin_plate",

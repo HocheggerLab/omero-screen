@@ -26,6 +26,9 @@ dependencies = [
     # zarr 3 API; the cache is still written in zarr v2 / OME-NGFF 0.4
     # layout so BigDataViewer and Mastodon can open it (see writer.py).
     "zarr>=3.1,<4",
+    # Remote zarr cache (#124): FsspecStore reads plate stores over http(s).
+    "fsspec>=2024.6",
+    "aiohttp>=3.9",
     "napari-ome-zarr>=0.10",
     # Lineage tree visualisation for the Tracks layer. Built by the Lowe lab
     # (the team that contributed the napari Tracks layer itself); double-click

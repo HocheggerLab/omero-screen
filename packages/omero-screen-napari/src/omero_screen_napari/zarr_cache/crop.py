@@ -42,9 +42,16 @@ from loguru import logger
 from omero.gateway import BlitzGateway
 
 from omero_screen_napari.zarr_cache.builder import build_plate_zarr
-from omero_screen_napari.zarr_cache.paths import plate_zarr_path
+from omero_screen_napari.zarr_cache.paths import (
+    is_remote,
+    plate_zarr_exists,
+    plate_zarr_location,
+)
 from omero_screen_napari.zarr_cache.registry import find_group
-from omero_screen_napari.zarr_cache.store_cache import open_cached_group
+from omero_screen_napari.zarr_cache.store_cache import (
+    open_cached_group,
+    open_group_at,
+)
 
 # Default crop size in pixels (square). Matches the per-field gallery
 # default so existing classifier inputs slot in unchanged.
@@ -69,7 +76,9 @@ class ZarrPlateHandle:
     """
 
     plate_id: int
-    path: Path
+    #: The store's filesystem path, or its http(s) URL when the cache is read
+    #: remotely (``OMERO_SCREEN_ZARR_REMOTE``, see ``paths``).
+    path: Path | str
 
     def open(self) -> zarr.Group:
         """Open the plate group (read-only). Does NOT refresh ``last_accessed``.
@@ -81,7 +90,7 @@ class ZarrPlateHandle:
         entry point (used by the napari viewer load) still touches once
         per plate-open, which is the right granularity for LRU.
         """
-        return zarr.open_group(str(self.path), mode="r")
+        return open_group_at(str(self.path))
 
 
 def resolve_to_zarr(plate_id: int) -> ZarrPlateHandle | None:
@@ -97,17 +106,23 @@ def resolve_to_zarr(plate_id: int) -> ZarrPlateHandle | None:
     decides what to do on a miss (build via :func:`prepare`, fall back to the
     legacy per-field path, or surface an error).
     """
-    path = plate_zarr_path(plate_id)
-    if path.exists():
-        return ZarrPlateHandle(plate_id=plate_id, path=path)
+    if plate_zarr_exists(plate_id):
+        return ZarrPlateHandle(plate_id=plate_id, path=_handle_path(plate_id))
 
     group = find_group(plate_id)
     if group is None or group.plate_id == plate_id:
         return None
-    master_path = plate_zarr_path(group.plate_id)
-    if not master_path.exists():
+    if not plate_zarr_exists(group.plate_id):
         return None
-    return ZarrPlateHandle(plate_id=group.plate_id, path=master_path)
+    return ZarrPlateHandle(
+        plate_id=group.plate_id, path=_handle_path(group.plate_id)
+    )
+
+
+def _handle_path(plate_id: int) -> Path | str:
+    """The local ``Path`` of a store, or its URL when read remotely."""
+    location = plate_zarr_location(plate_id)
+    return location if is_remote(location) else Path(location)
 
 
 # ----------------------------------------------------------------------
@@ -325,8 +340,8 @@ def fetch_crop(
         FileNotFoundError: If ``plate_id`` has no zarr cache. Callers
             should call :func:`resolve_to_zarr` first to dispatch.
     """
-    path = plate_zarr_path(plate_id)
-    if not path.exists():
+    path = plate_zarr_location(plate_id)
+    if not plate_zarr_exists(plate_id):
         raise FileNotFoundError(
             f"No zarr cache for plate {plate_id} at {path}"
         )
@@ -371,8 +386,8 @@ def fetch_label_crop(
     paths (multi-nucleate handling, tolerance behaviour) and we don't
     want this primitive making policy decisions.
     """
-    path = plate_zarr_path(plate_id)
-    if not path.exists():
+    path = plate_zarr_location(plate_id)
+    if not plate_zarr_exists(plate_id):
         raise FileNotFoundError(
             f"No zarr cache for plate {plate_id} at {path}"
         )

@@ -12,9 +12,16 @@ from typing import Any
 import zarr
 from omero_screen.config import getenv_as_int
 
-from omero_screen_napari.zarr_cache.paths import plate_zarr_path
+from omero_screen_napari.zarr_cache.paths import (
+    group_exists,
+    plate_zarr_exists,
+    plate_zarr_location,
+)
 from omero_screen_napari.zarr_cache.registry import touch
-from omero_screen_napari.zarr_cache.store_cache import open_cached_group
+from omero_screen_napari.zarr_cache.store_cache import (
+    open_cached_group,
+    open_group_at,
+)
 
 # Chunk-level cache size in bytes for the napari display path. A single
 # live-cell well loads as ~4 layers (2 image channels + nuclei + cells)
@@ -49,14 +56,14 @@ def open_plate(plate_id: int) -> zarr.Group:
     respects usage. The returned group is backed by a process-wide
     :class:`~.store_cache.LRUCacheStore` so chunks survive between reads.
     """
-    path = plate_zarr_path(plate_id)
-    if not path.exists():
+    location = plate_zarr_location(plate_id)
+    if not plate_zarr_exists(plate_id):
         raise FileNotFoundError(
-            f"No zarr cache for plate {plate_id} at {path}. Run the napari "
+            f"No zarr cache for plate {plate_id} at {location}. Run the napari "
             f"Cache button or build_plate_zarr() to create it."
         )
     touch(plate_id)
-    return _open_cached_root(str(path))
+    return _open_cached_root(location)
 
 
 def plate_info(plate_id: int) -> dict[str, Any]:
@@ -100,16 +107,16 @@ def cached_wells(plate_id: int) -> list[str]:
     Format: OMERO well labels like ``A1``, ``B7`` etc., sorted.
     Returns an empty list if the plate has no zarr cache.
     """
-    path = plate_zarr_path(plate_id)
-    if not path.exists():
+    if not plate_zarr_exists(plate_id):
         return []
-    root = zarr.open_group(str(path), mode="r")
+    location = plate_zarr_location(plate_id)
+    root = open_group_at(location)
     wells_meta = root.attrs.get("plate", {}).get("wells", [])
     found: list[str] = []
     for w in wells_meta:
         well_path = w["path"]  # e.g. "A/1"
         row, col = well_path.split("/")
-        if (path / row / col).exists():
+        if group_exists(location, f"{row}/{col}"):
             found.append(f"{row}{col}")
     return sorted(found)
 

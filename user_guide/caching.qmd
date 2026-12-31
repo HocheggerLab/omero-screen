@@ -104,6 +104,7 @@ Set these in your `.env.{ENV}` file or the shell.
 |---|---|---|
 | `OMERO_SCREEN_CACHE_PATH` | `~/omero-cache` | Root for all caches. A fast SSD gives the best interactivity. `~` is expanded. |
 | `OMERO_SCREEN_ZARR_MAX_GB` | `100` | Size cap of the OME-Zarr cache in GiB (integer, minimum 10) |
+| `OMERO_SCREEN_ZARR_REMOTE` | unset | URL of an OME-Zarr cache on another machine, read instead of the local one (see [Reading the cache from another machine](#reading-the-cache-from-another-machine)) |
 | `OMERO_SCREEN_IMAGE_CACHE_SIZE_LIMIT` | 20 GiB | Size cap of the disk cache, in bytes |
 | `OMERO_SCREEN_IMAGE_CACHE_WORKERS` | `3` | Parallel downloads when filling the disk cache |
 | `OMERO_SCREEN_CACHE_BLOCK` | `4` | Timepoints stitched and written per block. Lower it (e.g. `2`) for long timelapses on a 16 GB machine. |
@@ -111,6 +112,35 @@ Set these in your `.env.{ENV}` file or the shell.
 | `OMERO_SCREEN_ZARR_DISPLAY_CACHE_MB` | `1024` | Chunk cache on the store while viewing, in MiB |
 | `OMERO_SCREEN_DASK_CACHE_MB` | `2048` | Cache of decoded results while viewing, in MiB |
 | `OMERO_SCREEN_NAPARI_ASYNC` | `1` | Napari asynchronous slicing; `0` turns it off |
+
+## Reading the cache from another machine
+
+Timelapse caches are large. If napari runs on a laptop and the analysis on a
+workstation, keep the OME-Zarr cache on the workstation and let napari read it
+over the network, chunk by chunk; nothing is copied to the laptop.
+
+**On the workstation**, build the cache without napari and serve its folder
+read-only. With [Tailscale](https://tailscale.com), `tailscale serve` exposes
+it over HTTPS to your own devices only:
+
+```bash
+omero-screen-images cache build 5054          # every non-empty well
+omero-screen-images cache build 5054 --well C2
+tailscale serve --bg --https=8443 ~/omero-cache/zarr
+```
+
+**On the laptop**, point napari at it (e.g. in `.env.development`):
+
+```bash
+OMERO_SCREEN_ZARR_REMOTE=https://workstation.your-tailnet.ts.net:8443/
+```
+
+napari then opens cached plates from the workstation, and
+`omero-screen-images cache list` shows what is there. While the remote is set
+the laptop keeps no OME-Zarr cache: the Cache button explains where to build
+instead of filling the disk, and nothing is evicted. Track corrections and
+review files stay on the laptop. Unset the variable to go back to a local
+cache. Mastodon/Fiji open stores from disk, so for them build the plate locally.
 
 ## Eviction and pinning
 
