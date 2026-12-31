@@ -226,3 +226,75 @@ def test_audit_queue_draws_n_analysed_cells_without_proposals(
         ).read_text()
     )
     assert [i["id"] for i in again["items"]] == [i["id"] for i in items]
+
+
+def _broken_det() -> pd.DataFrame:
+    """Cell 2 jumps 150 px at t10 and continues under raw id 50: too far to bridge."""
+    det = _det(n_cells=3)
+    broken = det["track_id_raw"].eq(2) & det["timepoint"].ge(10)
+    det.loc[broken, ["track_id_raw", "label"]] = 50
+    det.loc[broken, "y"] += 150.0
+    return det
+
+
+def test_outcome_is_recomputed_on_the_curated_track(tmp_path) -> None:
+    """A reviewer's link turns the queue's 'lost' into the repaired track's outcome (#117)."""
+    raw = _broken_det()
+    spec = rq.QueueSpec(start=5, stop=25)
+    before = rq.cell_outcome(rq.follow_well(raw, "C2", spec), (5, 2))
+    assert before is not None and before.outcome == "lost"
+    assert before.outcome_frame == 9
+
+    log = EditLog(tmp_path / "edits.jsonl")
+    log.append("link", "C2", {"cell": [5, 2], "frame": 10, "label": 50})
+    after = rq.cell_outcome(rq.follow_well(raw, "C2", spec, log), (5, 2))
+    assert after is not None and after.outcome == "no_mitosis"
+    assert after.track == before.track and "lost" not in after.review_flags
+
+
+def test_follow_well_gives_the_queue_builders_outcome(monkeypatch) -> None:
+    """build_well and follow_well/cell_outcome agree item by item."""
+    raw = _broken_det()
+    monkeypatch.setattr(rq, "load_well", lambda conn, plate, well, **kw: raw)
+    spec = rq.QueueSpec(start=5, stop=25, sample=10, audit=1.0)
+    _, items = rq.build_well(None, 1, "C2", spec)
+    assert items
+    fates = rq.follow_well(raw, "C2", spec)
+    for it in items:
+        _, t, lab = it["id"].split("-")
+        found = rq.cell_outcome(fates, (int(t[1:]), int(lab[1:])))
+        assert found is not None and found.outcome == it["outcome"]
+
+
+def test_cell_outcome_of_a_cell_the_window_does_not_follow() -> None:
+    """No outcome for a missing nucleus or a cell absent at the window start."""
+    fates = rq.follow_well(_broken_det(), "C2", rq.QueueSpec(start=5, stop=25))
+    assert rq.cell_outcome(fates, (5, 777)) is None
+    assert rq.cell_outcome(fates, (12, 50)) is None
+
+
+def test_follow_well_applies_curated_annotations(tmp_path) -> None:
+    """A curated outcome in the log is the cell's outcome."""
+    log = EditLog(tmp_path / "edits.jsonl")
+    log.append("set_outcome", "C2", {"cell": [5, 1], "outcome": "death"})
+    fates = rq.follow_well(_det(), "C2", rq.QueueSpec(start=5, stop=25), log)
+    found = rq.cell_outcome(fates, (5, 1))
+    assert found is not None and found.outcome == "death" and found.curated
+
+
+def test_queue_settings_split_window_and_fate_thresholds() -> None:
+    """A queue's spec gives the QueueSpec and changed FateParams; extras are ignored."""
+    spec, params = rq.queue_settings(
+        {
+            "start": 72,
+            "stop": 144,
+            "births": [80, 100],
+            "still_px": 0.0,
+            "min_start_area": 0.0,
+            "cohort": "pool.parquet",
+            "audit_n": 5,
+        }
+    )
+    assert (spec.start, spec.stop, spec.births) == (72, 144, (80, 100))
+    assert params.still_px == 0.0 and params.min_start_area == 0.0
+    assert params.max_gap == rq.FateParams().max_gap

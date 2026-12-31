@@ -25,6 +25,7 @@ is applied at once.
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -104,6 +105,17 @@ class ReviewSession:
     source: CellSource = field(init=False)
     #: Cells opened by search that are not in the queue, by item id.
     adhoc: dict[str, ReviewItem] = field(init=False, default_factory=dict)
+    #: Per well: the fate walker's input, and its last result with the
+    #: :meth:`CellSource.generation` it was computed at.
+    _walker_input: dict[str, tuple[pd.DataFrame, Any]] = field(
+        init=False, default_factory=dict, repr=False
+    )
+    _fates: dict[str, tuple[int, Any]] = field(
+        init=False, default_factory=dict, repr=False
+    )
+    _fates_lock: threading.Lock = field(
+        init=False, default_factory=threading.Lock, repr=False
+    )
 
     def __post_init__(self) -> None:
         self.queue_path = Path(self.queue_path)
@@ -152,7 +164,11 @@ class ReviewSession:
 
     def reload_queue(self) -> None:
         """Re-read the queue file (the agent may have rewritten it)."""
+        spec = self.queue.spec
         self.queue = read_queue(self.queue_path)
+        if self.queue.spec != spec:  # another window: no outcome carries over
+            with self._fates_lock:
+                self._fates.clear()
 
     # -- items -------------------------------------------------------------
 
@@ -259,6 +275,85 @@ class ReviewSession:
         anchor = self.anchor(item_id)
         start = None if item_id in self.adhoc else anchor[0]
         return self.source.path(it.well, anchor, start=start)
+
+    def automatic_outcome(self, item_id: str) -> Any:
+        """The item's automatic outcome on the curated track, as it is now.
+
+        ``queue.json`` holds the outcome the queue builder computed before
+        any review edit; after a link, absorb or event it is stale (#117).
+        This follows the item's well again on the curated lineage (the edit
+        log replayed) with the queue's own window and thresholds
+        (:func:`~omero_screen_track.review_queue.follow_well`), so it is the
+        call the queue builder would make now. The result is cached until
+        the well's lineage changes. A well takes about 2 s; call it off the
+        GUI thread.
+
+        Returns:
+            :class:`~omero_screen_track.review_queue.CellOutcome`, or
+            ``None`` if the queue does not record what it followed (no
+            ``spec``) or the cell is not one the window follows (e.g. a
+            searched cell not present at the window start).
+        """
+        if not self.queue.spec:
+            return None
+        from omero_screen_track.review_queue import cell_outcome
+
+        it = self.item(item_id)
+        return cell_outcome(self._well_fates(it.well), self.anchor(item_id))
+
+    def _well_fates(self, well: str) -> Any:
+        """:func:`~omero_screen_track.review_queue.follow_well` for ``well``, cached per lineage."""
+        from omero_screen_track.corrections import load_stored
+        from omero_screen_track.edit import EditLog
+        from omero_screen_track.review_queue import (
+            follow_well,
+            queue_settings,
+        )
+
+        # Read before the log: an edit appended meanwhile bumps the
+        # generation, so a result computed without it is never reused.
+        generation = self.source.generation(well)
+        with self._fates_lock:
+            cached = self._fates.get(well)
+        if cached is not None and cached[0] == generation:
+            return cached[1]
+        raw, walker = self._walker_inputs(well)
+        spec, params = queue_settings(self.queue.spec)
+        fates = follow_well(
+            raw,
+            well,
+            spec,
+            EditLog(self.edits_path),
+            params,
+            walker,
+            load_stored(self.queue.plate_id, well),
+        )
+        with self._fates_lock:
+            self._fates[well] = (generation, fates)
+        return fates
+
+    def _walker_inputs(self, well: str) -> tuple[pd.DataFrame, Any]:
+        """The well's detections and the plate's walker, loaded once."""
+        with self._fates_lock:
+            if well in self._walker_input:
+                return self._walker_input[well]
+        import duckdb
+        from omero_screen_track.plate import plate_walker
+        from omero_screen_track.review_queue import load_walker_input
+
+        from omero_screen_napari.review.cells import default_db_path
+
+        conn = duckdb.connect(
+            str(self.source.db_path or default_db_path()), read_only=True
+        )
+        try:
+            walker = plate_walker(conn, self.queue.plate_id)
+            raw = load_walker_input(conn, self.queue.plate_id, well, walker)
+        finally:
+            conn.close()
+        with self._fates_lock:
+            self._walker_input[well] = (raw, walker)
+        return raw, walker
 
     def lineage(self, item_id: str) -> list[dict[str, Any]]:
         """The cell's track with its mother's and daughters' tracks.

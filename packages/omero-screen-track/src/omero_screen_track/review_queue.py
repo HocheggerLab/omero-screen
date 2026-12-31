@@ -20,7 +20,7 @@ Outputs:
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -29,9 +29,16 @@ import numpy as np
 import pandas as pd
 
 from omero_screen_track.cells import apply_extras, curated_tracks, load_well
-from omero_screen_track.corrections import correction_hash, load_stored
+from omero_screen_track.corrections import (
+    StoredCorrection,
+    correction_hash,
+    load_stored,
+)
 from omero_screen_track.debris import drop_debris
 from omero_screen_track.edit import (
+    Curated,
+    Edit,
+    EditError,
     EditLog,
     confirmed_frames,
     imported_lineage,
@@ -151,35 +158,64 @@ def _path(
     return pts
 
 
-def build_well(
-    conn: duckdb.DuckDBPyConnection,
-    plate_id: int,
+@dataclass(frozen=True)
+class WellFates:
+    """One well followed on its curated lineage: what the queue builder samples.
+
+    Attributes:
+        det: Curated detections (debris hidden, reviewer masks applied).
+        curated: The lineage after the edit log.
+        cells: One row per followed cell (:func:`~omero_screen_track.fate.follow_cells`
+            with curated annotations applied).
+        states: One row per followed cell and frame.
+        labels: Raw label of the largest piece per ``(curated track, frame)``.
+        summary: Start-cell exclusion counts (:func:`exclusion_summary`).
+    """
+
+    det: pd.DataFrame
+    curated: Curated
+    cells: pd.DataFrame
+    states: pd.DataFrame
+    labels: pd.Series
+    summary: dict[str, Any]
+
+
+def follow_well(
+    raw: pd.DataFrame,
     well: str,
     spec: QueueSpec,
-    log: EditLog | None = None,
+    edits: Iterable[Edit] = (),
     params: FateParams | None = None,
     walker: Walker | None = None,
-) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
-    """Sample and queue one well. Returns ``(sample table, queue items)``.
+    stored: StoredCorrection | None = None,
+) -> WellFates:
+    """Replay the edit log on a well and follow its cells through the window.
 
-    ``walker`` defaults to :class:`~omero_screen_track.fate.FucciWalker`
-    (:func:`build_queue` resolves it from the plate's channels). With
-    ``spec.births`` the cells are daughters at birth
-    (:func:`~omero_screen_track.fate.birth_seeds`), each followed from its
-    own birth frame; otherwise every cell present at ``spec.start``.
+    The pure core of :func:`build_well`, shared with the Track Review widget,
+    which recomputes a cell's automatic outcome after each edit with it
+    (:func:`cell_outcome`), so both apply the same window and rules.
+
+    Args:
+        raw: The well's detections as loaded
+            (:func:`~omero_screen_track.cells.load_well`), debris included.
+        well: Well name; edits of other wells are ignored.
+        spec: Window (``start``, ``stop``) and cohort (``births``,
+            ``sisters``, ``seed``).
+        edits: Edit-log entries to replay on the stored lineage.
+        params: Fate thresholds; default :class:`~omero_screen_track.fate.FateParams`.
+        walker: Default :class:`~omero_screen_track.fate.FucciWalker`.
+        stored: The stored track correction of the well, if any; its events
+            give the ``fragment`` and ``refractory`` flags.
     """
     walker = walker or FucciWalker()
-    maxima = [walker.h2b] if isinstance(walker, H2BTubWalker) else []
-    raw = load_well(conn, plate_id, well, maxima=maxima)
     det, debris = drop_debris(raw)
     # CellView holds the stored correction's final lineage; start from it as
     # it is, so the review, the widget's masks and the fate table agree.
-    edits = list(log) if log is not None else []
+    edits = list(edits)
     curated = replay(imported_lineage(det), edits, well)
     det = apply_extras(det, curated)
     tracks = curated_tracks(curated, det)
     shape = (int(det["y"].max()) + 1, int(det["x"].max()) + 1)
-    stored = load_stored(plate_id, well)
     seeds = (
         birth_seeds(
             tracks, spec.births, walker, params, spec.seed, spec.sisters
@@ -204,7 +240,126 @@ def build_well(
     # Debris is hidden before the repair and the walker; count what was present at the start.
     at_start = raw[raw["timepoint"] == spec.start]
     summary["debris_hidden"] = int(at_start["track_id_raw"].isin(debris).sum())
-    labels = _largest_labels(det, curated)
+    return WellFates(
+        det=det,
+        curated=curated,
+        cells=cells,
+        states=states,
+        labels=_largest_labels(det, curated),
+        summary=summary,
+    )
+
+
+@dataclass(frozen=True)
+class CellOutcome:
+    """The automatic call for one followed cell (curated annotations applied).
+
+    Attributes:
+        outcome: ``divided``, ``lost``, ``no_mitosis`` …
+        outcome_frame: Frame of the outcome, if it has one.
+        excluded: Whether the cell leaves the analysis (debris, stationary …).
+        curated: Whether a curated annotation set the outcome.
+        review_flags: The walker's flags, space-separated.
+        track: Curated track id the cell starts on.
+    """
+
+    outcome: str
+    outcome_frame: int | None
+    excluded: bool
+    curated: bool
+    review_flags: str
+    track: int
+
+
+def cell_outcome(
+    fates: WellFates, anchor: tuple[int, int]
+) -> CellOutcome | None:
+    """The automatic outcome of the cell at ``anchor`` (``(frame, raw label)``).
+
+    The anchor is resolved on the curated lineage, so a review id still
+    names its cell after edits. ``None`` if the anchor no longer names a
+    nucleus, or the cell is not one the window follows (it is not present
+    at ``spec.start``, or not a seed of the birth cohort).
+    """
+    try:
+        tid = fates.curated.resolve(anchor)
+    except EditError:
+        return None
+    cells = fates.cells
+    hit = cells[
+        (cells["start_track"] == tid) & (cells["start_frame"] == anchor[0])
+    ]
+    if hit.empty:
+        return None
+    row = hit.iloc[0]
+    frame = row["outcome_frame"]
+    return CellOutcome(
+        outcome=str(row["outcome"]),
+        outcome_frame=int(frame) if pd.notna(frame) else None,
+        excluded=bool(row["excluded"]),
+        curated=bool(row["curated"]),
+        review_flags=str(row["review_flags"]),
+        track=int(tid),
+    )
+
+
+def queue_settings(spec: dict[str, Any]) -> tuple[QueueSpec, FateParams]:
+    """The window and fate thresholds a queue file's ``spec`` was built with.
+
+    A queue's ``spec`` holds the :class:`QueueSpec` fields and, when the
+    builder changed them, :class:`~omero_screen_track.fate.FateParams` fields
+    (e.g. ``still_px``); anything else (``audit_n``, ``cohort`` …) is ignored.
+    """
+    queue_fields = {f.name for f in fields(QueueSpec)}
+    param_fields = {f.name for f in fields(FateParams)}
+    q = {k: v for k, v in spec.items() if k in queue_fields}
+    if q.get("births") is not None:
+        q["births"] = tuple(int(b) for b in q["births"])
+    p = {k: v for k, v in spec.items() if k in param_fields}
+    return QueueSpec(**q), FateParams(**p)
+
+
+def load_walker_input(
+    conn: duckdb.DuckDBPyConnection, plate_id: int, well: str, walker: Walker
+) -> pd.DataFrame:
+    """A well's detections as :func:`follow_well` needs them for ``walker``.
+
+    The H2B walker's condensation test also reads the nuclear H2B maximum.
+    """
+    maxima = [walker.h2b] if isinstance(walker, H2BTubWalker) else []
+    return load_well(conn, plate_id, well, maxima=maxima)
+
+
+def build_well(
+    conn: duckdb.DuckDBPyConnection,
+    plate_id: int,
+    well: str,
+    spec: QueueSpec,
+    log: EditLog | None = None,
+    params: FateParams | None = None,
+    walker: Walker | None = None,
+) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
+    """Sample and queue one well. Returns ``(sample table, queue items)``.
+
+    ``walker`` defaults to :class:`~omero_screen_track.fate.FucciWalker`
+    (:func:`build_queue` resolves it from the plate's channels). With
+    ``spec.births`` the cells are daughters at birth
+    (:func:`~omero_screen_track.fate.birth_seeds`), each followed from its
+    own birth frame; otherwise every cell present at ``spec.start``.
+    """
+    walker = walker or FucciWalker()
+    raw = load_walker_input(conn, plate_id, well, walker)
+    fates = follow_well(
+        raw,
+        well,
+        spec,
+        list(log) if log is not None else [],
+        params,
+        walker,
+        load_stored(plate_id, well),
+    )
+    cells, states, labels = fates.cells, fates.states, fates.labels
+    summary = fates.summary
 
     rng = np.random.default_rng([spec.seed, sum(map(ord, well))])
     eligible = cells[~cells["excluded"]]
