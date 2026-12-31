@@ -61,7 +61,32 @@ without `-x`:
 ./scripts/load_plates.sh -d /path/to/plates -x
 ```
 
-[Try it on sample data](try-it.qmd) walks through a full run on this server.
+[Try OMERO-Screen](../walkthrough/index.qmd) walks through a full run on this server.
+
+## Testing the walkthrough on each platform
+
+Before a release that touches the installer, the local server or
+`test-data`, run [Try OMERO-Screen](../walkthrough/index.qmd) by hand on each
+platform, on a machine that has never had OMERO-Screen:
+
+| Platform | Machine |
+|---|---|
+| macOS (Apple silicon) | a laptop |
+| Linux (x86-64, with a screen for napari) | a desktop with Docker Engine |
+| Windows 11 | WSL2 Ubuntu + Docker Desktop with WSL integration |
+
+On each, install from the branch under test rather than `main`:
+
+```bash
+BRANCH=feat/119-reviewer-demo   # the branch under test
+curl -LsSf https://raw.githubusercontent.com/HocheggerLab/omero-screen/$BRANCH/install.sh \
+  | OMERO_SCREEN_BRANCH=$BRANCH sh -s -- --local-server
+```
+
+and check off every **Done when** in steps 1–7. Also check the failure
+messages once: run the installer with Docker stopped (and, on Linux, as a user
+outside the `docker` group); each must say what to do. Note the time of each
+step, and record the result in the pull request.
 
 ## Documentation
 

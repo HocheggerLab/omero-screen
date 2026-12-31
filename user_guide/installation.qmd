@@ -14,7 +14,7 @@ downloading.
 | analyse your plates on a Mac or Linux machine | [Quick install](#quick-install-macos-and-linux) |
 | do the same on Windows | [Windows (WSL2)](#windows) |
 | run jobs on an HPC cluster | [On an HPC cluster](#on-an-hpc-cluster) |
-| try OMERO-Screen without an OMERO account | [Try it locally](try-it.qmd), with a local OMERO server in Docker |
+| try OMERO-Screen without an OMERO account | [Try OMERO-Screen](../walkthrough/index.qmd), with a local OMERO server in Docker |
 | let Claude run OMERO-Screen for you | the quick install, then [the Claude skills](#quick-install-macos-and-linux) (step 5) |
 | change the code | [Developer install](#developer-install) |
 
@@ -127,6 +127,7 @@ Set these as environment variables before `sh`, for example
 | `OMERO_SCREEN_BIN` | link the commands here instead of uv's command directory; your `PATH` is then not changed |
 | `OMERO_SCREEN_NO_SETUP=1` | skip `omero-screen setup` and `doctor` at the end |
 | `OMERO_SCREEN_BRANCH` | install a branch instead of a release (for testing changes) |
+| `--local-server` (or `OMERO_SCREEN_LOCAL_SERVER=1`) | also start a local OMERO server in Docker for trying omero-screen on example data (see [Try OMERO-Screen](../walkthrough/index.qmd)); Docker must be running. It adds a `local` profile, and makes it the default only if you have no other |
 | `--beta` (or `OMERO_SCREEN_CHANNEL=beta`) | the [beta channel](#beta): also pre-releases with features still being tested. `--stable` switches back. An update keeps the channel |
 | `--no-training` (or `OMERO_SCREEN_TRAINING=0`) | leave out classifier training (`cellclass` and Weights & Biases), installed by default; e.g. `curl … \| sh -s -- --no-training`. An update keeps the choice |
 | `--notebooks` (or `OMERO_SCREEN_NOTEBOOKS=1`) | add JupyterLab, for `cellview explore` with Jupyter (`.ipynb`) templates such as `cellcycle_jupyter`. Not installed by default: the default explore template is a marimo notebook, and marimo is always installed. An update keeps the choice |
@@ -160,7 +161,7 @@ on Windows runs on WSL2 anyway, so on Windows OMERO-Screen runs inside WSL2
    Ubuntu opens.
 2. In the Ubuntu window, run the [quick install](#quick-install-macos-and-linux)
    line.
-3. For [Try it locally](try-it.qmd), install
+3. For [Try OMERO-Screen](../walkthrough/index.qmd), install
    [Docker Desktop](https://docs.docker.com/desktop/setup/install/windows-install/)
    and turn on *Settings → Resources → WSL integration* for Ubuntu.
 
@@ -510,6 +511,45 @@ Setups made before the password file kept the password in the system
 keychain. It is still read until you run `omero-screen setup` again, and
 `doctor` warns about it; after that you can delete the old entry with
 `security delete-generic-password -s omero-screen` (macOS).
+
+## Several OMERO servers: profiles
+
+One config can hold several servers, for example your institute's server and
+the [local test server](../walkthrough/install.qmd). Each is a **profile**: a server and login
+with its own image cache and CellView database. Plate IDs are numbered per
+server, so plate 3651 on one server is a different plate on another, and their
+data must not mix.
+
+```bash
+omero-screen profiles                 # list them; * marks the active one
+omero-screen use local                # make `local` the default
+omero-screen 3651 --profile local     # one command on another server
+cellview --profile local projects
+OMERO_SCREEN_PROFILE=local napari     # napari and scripts: the variable
+```
+
+`omero-screen setup --profile <name>` adds or changes one profile and keeps
+the others; `omero-screen server start` adds `local`. Every pipeline run
+prints the server and profile it uses. A profile that sets no paths gets
+`~/omero-cache/<name>` and `~/.cellview/<name>.duckdb`; your first profile
+keeps the paths it had. In the file:
+
+```toml
+default = "sussex"
+
+[profiles.sussex]
+site = "sussex"
+[profiles.sussex.omero]
+username = "ab123"
+
+[profiles.local]
+site = "local"
+[profiles.local.omero]
+username = "root"
+```
+
+Tables outside `[profiles]` (e.g. `[env]`) apply to every profile. A config
+without `[profiles]` is a single profile, as before.
 
 ## Working in another user's screens
 
