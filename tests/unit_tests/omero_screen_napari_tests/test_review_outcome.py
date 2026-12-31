@@ -1,6 +1,8 @@
 """Track Review: the automatic outcome follows the curated track (#117)."""
 
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock
@@ -180,3 +182,21 @@ def test_stale_result_is_ignored() -> None:
     TrackReviewWidget._on_outcome(ui, 3, "C3-t5-L1", result)  # ty: ignore[invalid-argument-type]
     assert ui.outcome.text == "lost" and ui._auto is None
     ui._show_details.assert_not_called()
+
+
+def test_one_well_is_followed_once_for_concurrent_requests(
+    tmp_path: Path, follows: list[str], monkeypatch
+) -> None:
+    """Quick selections in a well wait for one follow_well, not start their own."""
+    counted = rq.follow_well
+
+    def slow(*args, **kwargs):
+        time.sleep(0.2)
+        return counted(*args, **kwargs)
+
+    monkeypatch.setattr(rq, "follow_well", slow)
+    s = ReviewSession(_queue(tmp_path, {"start": 5, "stop": 25}))
+    with ThreadPoolExecutor(4) as pool:
+        got = list(pool.map(s.automatic_outcome, ["C2-t5-L2"] * 4))
+    assert [g.outcome for g in got] == ["lost"] * 4
+    assert follows == ["C2"]

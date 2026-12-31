@@ -116,6 +116,10 @@ class ReviewSession:
     _fates_lock: threading.Lock = field(
         init=False, default_factory=threading.Lock, repr=False
     )
+    #: One at a time per well: a second request waits for the first's result.
+    _well_locks: dict[str, threading.Lock] = field(
+        init=False, default_factory=dict, repr=False
+    )
 
     def __post_init__(self) -> None:
         self.queue_path = Path(self.queue_path)
@@ -310,27 +314,30 @@ class ReviewSession:
             queue_settings,
         )
 
-        # Read before the log: an edit appended meanwhile bumps the
-        # generation, so a result computed without it is never reused.
-        generation = self.source.generation(well)
         with self._fates_lock:
-            cached = self._fates.get(well)
-        if cached is not None and cached[0] == generation:
-            return cached[1]
-        raw, walker = self._walker_inputs(well)
-        spec, params = queue_settings(self.queue.spec)
-        fates = follow_well(
-            raw,
-            well,
-            spec,
-            EditLog(self.edits_path),
-            params,
-            walker,
-            load_stored(self.queue.plate_id, well),
-        )
-        with self._fates_lock:
-            self._fates[well] = (generation, fates)
-        return fates
+            well_lock = self._well_locks.setdefault(well, threading.Lock())
+        with well_lock:
+            # Read before the log: an edit appended meanwhile bumps the
+            # generation, so a result computed without it is never reused.
+            generation = self.source.generation(well)
+            with self._fates_lock:
+                cached = self._fates.get(well)
+            if cached is not None and cached[0] == generation:
+                return cached[1]
+            raw, walker = self._walker_inputs(well)
+            spec, params = queue_settings(self.queue.spec)
+            fates = follow_well(
+                raw,
+                well,
+                spec,
+                EditLog(self.edits_path),
+                params,
+                walker,
+                load_stored(self.queue.plate_id, well),
+            )
+            with self._fates_lock:
+                self._fates[well] = (generation, fates)
+            return fates
 
     def _walker_inputs(self, well: str) -> tuple[pd.DataFrame, Any]:
         """The well's detections and the plate's walker, loaded once."""
