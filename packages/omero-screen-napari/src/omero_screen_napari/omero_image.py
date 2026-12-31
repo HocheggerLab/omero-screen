@@ -14,6 +14,7 @@ from numcodecs import Blosc as _BloscCodec
 from omero.api import RawPixelsStore
 from omero.gateway import BlitzGateway, ImageWrapper
 from omero_screen.config import getenv_as_int
+from omero_utils.server_folder import cache_root
 
 MODE_NUMPY = 5
 MODE_NUMPY_COMPRESSED = 6
@@ -144,6 +145,8 @@ def get_cache_path(subdir: str) -> str:
     the OME-Zarr stores can be opened directly in external tools such as
     Fiji/Mastodon. It is still an LRU cache (see ``zarr_cache.eviction``);
     plates under active curation are protected by pinning, not by location.
+    Each OMERO server has its own folder, since the caches are keyed by OMERO
+    ID (see :mod:`omero_utils.server_folder`).
 
     Args:
         subdir: Sub-directory to append to the path. Use empty string to ignore.
@@ -151,13 +154,7 @@ def get_cache_path(subdir: str) -> str:
     Returns:
         path
     """
-    path = os.getenv("OMERO_SCREEN_CACHE_PATH")
-    if path is None:
-        path = str(pathlib.Path.home() / "omero-cache")
-    # Support use of ~ prefix
-    elif path.startswith("~"):
-        path = str(pathlib.Path(path).expanduser())
-    return os.path.join(path, subdir)
+    return os.path.join(cache_root(), subdir)
 
 
 def _warn_if_legacy_cache() -> None:

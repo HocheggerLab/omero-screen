@@ -146,7 +146,8 @@ Overviews need only pixels.
 
 **Check what is cached:** a plate has a zarr cache if
 `<cache>/zarr/plate_<id>.zarr` exists. `<cache>` is `OMERO_SCREEN_CACHE_PATH`
-(default `~/omero-cache`; `omero-screen config show` shows it). The quickest check is to run the inventory
+(default `~/omero-cache`; `omero-screen config show` shows it), or
+`<cache>/servers/<server>` for a second OMERO server. The quickest check is to run the inventory
 (`well --wells All --size 400`): the manifest's `source` is `zarr` or
 `fields`, and a stitched plate without a cache fails with a message saying so.
 

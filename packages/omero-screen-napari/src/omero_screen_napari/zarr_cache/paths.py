@@ -10,6 +10,9 @@ root. Layout::
         ├── registry.json
         ├── plate_1234.zarr/
         └── plate_1235.zarr/
+
+A second OMERO server gets the same layout below ``servers/<server>/`` (see
+:mod:`omero_utils.server_folder`).
 """
 
 from __future__ import annotations

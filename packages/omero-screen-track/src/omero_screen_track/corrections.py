@@ -13,19 +13,11 @@ no longer exist.
 from __future__ import annotations
 
 import hashlib
-import os
 from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
-
-
-def cache_root() -> Path:
-    """The omero-screen cache root (``OMERO_SCREEN_CACHE_PATH`` or ``~/omero-cache``)."""
-    return Path(
-        os.environ.get("OMERO_SCREEN_CACHE_PATH")
-        or Path.home() / "omero-cache"
-    ).expanduser()
+from omero_utils.server_folder import cache_root
 
 
 def correction_dir(plate_id: int) -> Path:
