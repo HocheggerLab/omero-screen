@@ -323,6 +323,14 @@ def test_cell_that_is_not_followed_says_so(ui: Any) -> None:
     assert ui.outcome.currentText() == "lost" and _enabled(ui) == [True] * 4
 
 
+def test_queue_without_a_spec_needs_no_worker(ui: Any) -> None:
+    """A hand-written queue is reviewable at once with its own outcomes."""
+    n = len(ui.workers)
+    _two_cells(ui.queue_file, spec={})
+    ui.load_queue(ui.queue_file)
+    assert len(ui.workers) == n and _enabled(ui) == [True] * 4
+    assert "not recomputed (queue: lost)" in ui.details.text()
+
 
 def test_stale_result_is_ignored(ui: Any) -> None:
     """A result for another cell, or superseded by a newer request, is dropped."""
@@ -346,6 +354,27 @@ def test_exclude_does_not_use_a_stale_outcome_as_its_reason(ui: Any) -> None:
     ui.exclude()
     assert ui._stage_edit.call_args.args[1] == {"reason": "debris"}
 
+
+def test_reload_keeps_the_prefilled_outcome(ui: Any) -> None:
+    """The file watcher's reload does not blank the box, nor stop the pre-fill."""
+    ui.workers[-1].finish(_outcome("no_mitosis"))
+    ui._on_file_changed(str(ui.queue_file))
+    assert ui.outcome.currentText() == "no_mitosis"
+    ui.workers[-1].finish(_outcome("divided"))
+    ui.decide("accept")
+    assert _saved(ui) == [("C2-t5-L2", "accept", "divided")]
+
+
+@pytest.mark.parametrize("choice", ["death", "lost"])
+def test_reload_keeps_the_reviewers_choice(ui: Any, choice: str) -> None:
+    """Also when the new queue no longer lists that outcome."""
+    _choose(ui, choice)
+    _two_cells(ui.queue_file, outcomes=["divided", "no_mitosis"])
+    ui._on_file_changed(str(ui.queue_file))
+    ui.workers[-1].finish(_outcome("divided"))
+    assert ui.outcome.currentText() == choice
+    ui.decide("correct")
+    assert _saved(ui) == [("C2-t5-L2", "correct", choice)]
 
 
 def test_excluded_cell_saves_no_fate(ui: Any) -> None:

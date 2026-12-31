@@ -526,8 +526,16 @@ class TrackReviewWidget(QWidget):
         for f in (str(path), str(self.session.proposals_path)):
             if Path(f).exists() and f not in self.watcher.files():
                 self.watcher.addPath(f)
+        shown = self.outcome.currentText()
         self.outcome.clear()
         self.outcome.addItems(["", *self.session.queue.outcomes])
+        if self.current is not None:  # still open: keep what the box says
+            self._show_outcome(shown)
+            self.current = (
+                self.session.queue.get(self.current.id) or self.current
+            )
+            self._recompute_outcome()  # the queue's window may have changed
+            self._show_details()
         self._refresh_list(select=keep)
         focus = self.session.queue.focus
         if focus and focus != self._focus_seen:
