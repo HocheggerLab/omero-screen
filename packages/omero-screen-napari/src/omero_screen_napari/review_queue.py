@@ -114,6 +114,9 @@ class Queue:
     outcomes: tuple[str, ...] = DEFAULT_OUTCOMES
     #: Hash of the stored track correction the queue was built on, if any.
     correction: str | None = None
+    #: What the queue builder followed: window, cohort and changed fate
+    #: thresholds (``cellview review-queue``); empty for a hand-written queue.
+    spec: dict[str, Any] = field(default_factory=dict)
 
     def get(self, item_id: str) -> ReviewItem | None:
         """Look an item up by id."""
@@ -191,6 +194,7 @@ def read_queue(path: Path) -> Queue:
         focus=data.get("focus"),
         outcomes=tuple(data.get("outcomes") or DEFAULT_OUTCOMES),
         correction=data.get("correction") or None,
+        spec=dict(data.get("spec") or {}),
     )
 
 

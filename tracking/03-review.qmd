@@ -76,6 +76,13 @@ cell you can:
 the cell in view, panning only when it leaves the central part of the view.
 Edits go to `review/edits.jsonl` and verdicts to `review/decisions.json`.
 
+The outcome box is pre-filled with the automatic outcome of the track as it is
+now, recomputed after each edit. While that runs (about 2 s; *automatic:
+recomputing…*) the verdict buttons and keys wait, unless you choose the outcome
+yourself. *not recomputed* or *recompute failed* means that the box holds the
+outcome stored in the queue, from before the edits. For a cell you excluded the
+box is blank: the exclusion counts, not a fate.
+
 Fluorescence channels open with their background black: contrast is set from
 several timepoints, so a reporter that rises later in the movie (geminin in
 S/G2) is not saturated. Brightfield channels (`bf`, `brightfield`, `phase`,
