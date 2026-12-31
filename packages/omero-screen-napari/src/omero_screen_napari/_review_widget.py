@@ -709,7 +709,13 @@ class TrackReviewWidget(QWidget):
         self._sync_track_view()
 
     def _show_outcome(self, outcome: str) -> None:
-        """Set the outcome box."""
+        """Set the outcome box; a value the queue does not list is added to it.
+
+        ``setCurrentText`` ignores an unknown value on a fixed list, which
+        would leave the previous one there to be saved.
+        """
+        if self.outcome.findText(outcome) < 0:
+            self.outcome.addItem(outcome)
         self.outcome.setCurrentText(outcome)
 
     def _outcome_is_chosen(self) -> bool:
@@ -796,7 +802,7 @@ class TrackReviewWidget(QWidget):
             return
         self._auto, self._auto_state = result, state
         self._prefill_outcome(
-            self.current.outcome if result is None else result.outcome
+            self.current.outcome if result is None else outcome_to_save(result)
         )
         self._update_verdicts()
         self._show_details()
@@ -2209,9 +2215,25 @@ def automatic_text(queued: str, recomputed: Any, state: str = "done") -> str:
     if recomputed is None:
         return f"not recomputed ({queue})"
     now = escape(recomputed.outcome)
+    if recomputed.excluded and recomputed.curated:
+        return f"excluded: {now} ({queue}, updated after edits)"
     if recomputed.outcome == queued:
         return now or "–"
     return f"{now} ({queue}, updated after edits)"
+
+
+def outcome_to_save(recomputed: Any) -> str:
+    """What a verdict saves for a recomputed outcome.
+
+    A cell the reviewer excluded has the free-text reason as its outcome.
+    That is no fate: saved with a verdict it would override the exclusion in
+    the track view, so it is left blank and the edit log's exclusion counts.
+    The walker's own exclusions (``debris``, ``stationary`` …) are outcomes
+    a queue offers and are kept.
+    """
+    if recomputed.excluded and recomputed.curated:
+        return ""
+    return recomputed.outcome
 
 
 def _verdict_text(decision: Any) -> str:

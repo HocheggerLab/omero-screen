@@ -136,6 +136,10 @@ def test_automatic_text_says_when_the_queue_is_stale() -> None:
     assert "recomputing…" in automatic_text("lost", None, "pending")
     failed = automatic_text("lost", None, "failed")
     assert "failed" in failed and "queue's own" in failed
+    gone = _outcome("two <cells>", excluded=True, curated=True)
+    assert automatic_text("lost", gone).startswith(
+        "excluded: two &lt;cells&gt; (queue: lost"
+    )
 
 
 # -- the real widget, with a worker the test completes by hand ---------------
@@ -342,6 +346,25 @@ def test_exclude_does_not_use_a_stale_outcome_as_its_reason(ui: Any) -> None:
     ui.exclude()
     assert ui._stage_edit.call_args.args[1] == {"reason": "debris"}
 
+
+
+def test_excluded_cell_saves_no_fate(ui: Any) -> None:
+    """The free-text reason is no outcome; the box must not keep the old fate."""
+    gone = _outcome("two nuclei", excluded=True, curated=True)
+    ui.workers[-1].finish(gone)
+    assert ui.outcome.currentText() == ""
+    assert "automatic: excluded: two nuclei" in ui.details.text()
+    ui.decide("correct")
+    assert _saved(ui) == [("C2-t5-L2", "correct", "")]
+    # The walker's own exclusions are outcomes a queue offers.
+    ui.workers[-1].finish(_outcome("debris", excluded=True))
+    assert ui.outcome.currentText() == "debris"
+
+
+def test_outcome_the_queue_does_not_list_is_shown(ui: Any) -> None:
+    """An unlisted outcome is added, not silently replaced by the last one."""
+    ui.workers[-1].finish(_outcome("endocycle", curated=True))
+    assert ui.outcome.currentText() == "endocycle"
 
 
 
