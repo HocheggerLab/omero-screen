@@ -115,7 +115,7 @@ def test_use_switches_the_default() -> None:
     listing = runner.invoke(setup_cli.cli, ["profiles"]).output
     assert "* local" in listing and "localhost" in listing
     assert "  sussex" in listing
-    assert "ome2.hpc.sussex.ac.uk" in listing.split()
+    assert listing.count("ome2.hpc.sussex.ac.uk") == 1
 
 
 def test_use_refuses_an_unknown_profile() -> None:
