@@ -20,9 +20,11 @@ services:
       ROOTPASS: omero
     networks:
       - omero
+    # Published on all interfaces unless OMERO_DEV_BIND names one address, e.g.
+    # 127.0.0.1 to run beside scripts/manage_test_server.sh (127.0.0.2).
     ports:
-      - "4063:4063"
-      - "4064:4064"
+      - "${OMERO_DEV_BIND:-}:4063:4063"
+      - "${OMERO_DEV_BIND:-}:4064:4064"
     volumes:
       - "omero:/OMERO"
     ulimits:
