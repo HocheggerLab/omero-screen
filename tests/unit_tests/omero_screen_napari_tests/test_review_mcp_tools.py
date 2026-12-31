@@ -15,7 +15,7 @@ from omero_screen_napari.review.session import (
     ReviewSession,
     set_active_session,
 )  # noqa: E402
-from omero_screen_napari.review_queue import (  # noqa: E402
+from omero_screen_track.queue_file import (  # noqa: E402
     PathPoint,
     ReviewItem,
     write_queue,

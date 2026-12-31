@@ -1388,16 +1388,14 @@ def track(
       omero-screen-images --env production track 5054 C2-t72-L524 --start 140 --stop 175
       omero-screen-images --env production track 5054 --queue review/queue.json --log review/edits.jsonl
     """
-    from omero_screen_napari.review.cells import (
-        CellSource,
-        parse_anchor,
-        render_cell,
-    )
+    from omero_screen_track.cell_source import CellSource, parse_anchor
+
+    from omero_screen_napari.review.cells import render_cell
     from omero_screen_napari.review.filmstrip import save_filmstrip
 
     targets: list[tuple[str, str, tuple[int, int]]] = []
     if queue_path is not None:
-        from omero_screen_napari.review_queue import read_queue
+        from omero_screen_track.queue_file import read_queue
 
         queue = read_queue(queue_path)
         if queue.plate_id != plate_id:

@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from omero_screen_track.edit import Curated, Edit
-from omero_screen_napari.review import track_view_model as m
+from omero_screen_track import track_view_model as m
 
 
 def _toy() -> tuple[pd.DataFrame, Curated]:
@@ -598,7 +598,7 @@ def test_plate_loader_choices(tmp_path: Path) -> None:
     """The session's well is interactive; others read-only, from their dirs."""
     from types import SimpleNamespace
 
-    from omero_screen_napari.review_queue import ReviewItem
+    from omero_screen_track.queue_file import ReviewItem
 
     _review_dir(tmp_path / "review_agent", ["C2"], decided=200)
     c3 = _review_dir(tmp_path / "review_agent_c3", ["C3"], decided=50)

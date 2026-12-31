@@ -21,8 +21,8 @@ The data come from the same places the Track Review widget and the fate build
 read: CellView detections with debris hidden, the stored correction as the
 base lineage, the review directory's ``edits.jsonl`` replayed on it, and the
 verdicts of every ``*decisions.json`` beside the queue
-(:func:`lineage_from_session` gathers them from a
-:class:`~omero_screen_napari.review.session.ReviewSession`). Outcomes from the
+(:func:`lineage_from_session` gathers them from a review session, see
+:class:`SessionLike`). Outcomes from the
 fate walker and phases from the HMM (:mod:`omero_screen_track.phases`) are slow
 (about a second and ten seconds per well), so they are computed separately
 (:func:`slow_annotations`) and passed back to :func:`build_lineage_table`;
@@ -36,18 +36,16 @@ import os
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 import numpy as np
 import pandas as pd
 from loguru import logger
 
 if TYPE_CHECKING:
+    from omero_screen_track.cell_source import CellSource
     from omero_screen_track.edit import Curated, Edit
-
-    from omero_screen_napari.review.cells import CellSource
-    from omero_screen_napari.review.session import ReviewSession
-    from omero_screen_napari.review_queue import Queue
+    from omero_screen_track.queue_file import Queue
 
 #: Alignment events: label shown in the widget → track column with the frame.
 ALIGNMENTS = {
@@ -1161,6 +1159,18 @@ class WellInputs:
     review_dir: Path | None = None
 
 
+class SessionLike(Protocol):
+    """What the track view reads from an open review session.
+
+    The session itself (``omero_screen_napari.review.session.ReviewSession``)
+    stays with the napari plugin: it splits masks through the zarr cache.
+    """
+
+    queue_path: Path
+    queue: Queue
+    source: CellSource
+
+
 def _spec(queue_path: Path | None) -> dict[str, Any]:
     if queue_path is None or not Path(queue_path).exists():
         return {}
@@ -1223,7 +1233,7 @@ def read_inputs(
     )
 
 
-def session_inputs(session: ReviewSession, well: str) -> WellInputs:
+def session_inputs(session: SessionLike, well: str) -> WellInputs:
     """:func:`read_inputs` from a review session (its cached lineage).
 
     Call ``session.refresh(well)`` first to pick up edits made elsewhere.
@@ -1249,7 +1259,7 @@ def table_from_inputs(
 
 
 def lineage_from_session(
-    session: ReviewSession, well: str, slow: SlowAnnotations | None = None
+    session: SessionLike, well: str, slow: SlowAnnotations | None = None
 ) -> LineageTable:
     """The :class:`LineageTable` of a well of a review session."""
     return table_from_inputs(session_inputs(session, well), slow)
@@ -1268,7 +1278,7 @@ def tracked_wells(plate_id: int, db_path: Path | None = None) -> list[str]:
     """Wells of a plate with tracked detections in CellView, in plate order."""
     import duckdb
 
-    from omero_screen_napari.review.cells import default_db_path
+    from omero_screen_track.cell_source import default_db_path
 
     conn = duckdb.connect(str(db_path or default_db_path()), read_only=True)
     try:
@@ -1311,6 +1321,8 @@ def plate_reference(
         A :class:`omero_screen_track.phases.WellReference`.
     """
     import duckdb
+
+    from omero_screen_track.cell_source import default_db_path
     from omero_screen_track.cells import load_well
     from omero_screen_track.debris import drop_debris
     from omero_screen_track.phases import (
@@ -1318,8 +1330,6 @@ def plate_reference(
         WellReference,
         fit_reference,
     )
-
-    from omero_screen_napari.review.cells import default_db_path
 
     params = params or PhaseParams()
     db = Path(db_path or default_db_path())
@@ -1514,7 +1524,7 @@ def _reloading(
     return load
 
 
-def session_loader(session: ReviewSession) -> Callable[[str], WellInputs]:
+def session_loader(session: SessionLike) -> Callable[[str], WellInputs]:
     """A loader for the track view on a review session's wells.
 
     The session caches each well's replayed lineage; when ``edits.jsonl``
@@ -1537,8 +1547,8 @@ def directory_loader(
     Returns:
         ``(wells in the queue, loader)``.
     """
-    from omero_screen_napari.review.cells import CellSource
-    from omero_screen_napari.review_queue import read_queue
+    from omero_screen_track.cell_source import CellSource
+    from omero_screen_track.queue_file import read_queue
 
     queue_path = Path(queue_path)
     queue = read_queue(queue_path)
@@ -1553,7 +1563,7 @@ def directory_loader(
     )
 
 
-def watch_paths(session: ReviewSession) -> list[Path]:
+def watch_paths(session: SessionLike) -> list[Path]:
     """Files and directories whose change should rebuild the view."""
     return review_watch_paths(session.queue_path.parent)
 
@@ -1592,8 +1602,11 @@ class ReviewDir:
 
 
 def read_review_dir(path: Path) -> ReviewDir | None:
-    """Describe ``path`` if it is a review directory (``edits.jsonl`` plus
-    ``correction.json`` or ``queue.json``), else ``None``."""
+    """Describe ``path`` if it is a review directory, else ``None``.
+
+    A review directory holds ``edits.jsonl`` plus ``correction.json`` or
+    ``queue.json``.
+    """
     path = Path(path)
     edits = path / "edits.jsonl"
     correction, queue = path / "correction.json", path / "queue.json"
@@ -1674,10 +1687,11 @@ class PlateLoader:
         self,
         plate_id: int,
         db_path: Path | None = None,
-        session: ReviewSession | None = None,
+        session: SessionLike | None = None,
         review_dir: Path | None = None,
         wells: list[str] | None = None,
     ) -> None:
+        """Find the review directories and wells of the plate."""
         self.plate_id = plate_id
         self.db_path = db_path
         self.session = session
@@ -1744,7 +1758,7 @@ class PlateLoader:
         return review_watch_paths(self.review_dir(well))
 
     def _source(self, review_dir: Path | None) -> CellSource:
-        from omero_screen_napari.review.cells import CellSource
+        from omero_screen_track.cell_source import CellSource
 
         if review_dir not in self._sources:
             log = review_dir / "edits.jsonl" if review_dir else None
@@ -1755,7 +1769,7 @@ class PlateLoader:
 
     def __call__(self, well: str) -> WellInputs:
         """Read ``well``."""
-        from omero_screen_napari.review_queue import read_queue
+        from omero_screen_track.queue_file import read_queue
 
         review_dir = self.review_dir(well)
         key = (well, review_dir)
@@ -1835,6 +1849,6 @@ def _worker_main() -> None:
 if __name__ == "__main__":
     # Run through the imported module, so the result pickles as
     # ``track_view_model.SlowAnnotations``, not ``__main__.SlowAnnotations``.
-    from omero_screen_napari.review import track_view_model
+    from omero_screen_track import track_view_model
 
     track_view_model._worker_main()

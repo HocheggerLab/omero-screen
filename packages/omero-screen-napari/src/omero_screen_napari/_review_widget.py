@@ -86,6 +86,12 @@ from napari.qt.threading import create_worker
 from napari.utils import notifications
 from napari.utils.colormaps import Colormap
 from napari.viewer import Viewer
+from omero_screen_track.queue_file import (
+    QueueError,
+    ReviewItem,
+    decisions_path,
+    read_decisions,
+)
 from qtpy.QtCore import QFileSystemWatcher, QSettings, Qt
 from qtpy.QtGui import QKeySequence, QPixmap
 from qtpy.QtWidgets import (
@@ -121,12 +127,6 @@ from omero_screen_napari.review.cell_outline import (
 from omero_screen_napari.review.session import (
     ReviewSession,
     set_active_session,
-)
-from omero_screen_napari.review_queue import (
-    QueueError,
-    ReviewItem,
-    decisions_path,
-    read_decisions,
 )
 
 PAST_LAYER = "review past"
@@ -399,7 +399,8 @@ class TrackReviewWidget(QWidget):
         if self.session is None:
             notifications.show_warning("Load a review queue first.")
             return
-        from omero_screen_napari.review import track_view_model as tvm
+        from omero_screen_track import track_view_model as tvm
+
         from omero_screen_napari.review.track_view import TrackViewWidget
 
         well = self.current.well if self.current else None

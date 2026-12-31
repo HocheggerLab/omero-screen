@@ -32,9 +32,8 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
-
-from omero_screen_napari.review.cells import CellSource, parse_anchor
-from omero_screen_napari.review_queue import (
+from omero_screen_track.cell_source import CellSource, parse_anchor
+from omero_screen_track.queue_file import (
     Decision,
     Queue,
     QueueError,
@@ -338,10 +337,9 @@ class ReviewSession:
             if well in self._walker_input:
                 return self._walker_input[well]
         import duckdb
+        from omero_screen_track.cell_source import default_db_path
         from omero_screen_track.plate import plate_walker
         from omero_screen_track.review_queue import load_walker_input
-
-        from omero_screen_napari.review.cells import default_db_path
 
         conn = duckdb.connect(
             str(self.source.db_path or default_db_path()), read_only=True

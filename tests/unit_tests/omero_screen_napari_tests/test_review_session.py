@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 from omero_screen_track.edit import Curated
 from omero_screen_napari.review.session import ReviewSession, _span
-from omero_screen_napari.review_queue import (
+from omero_screen_track.queue_file import (
     QueueError,
     ReviewItem,
     write_queue,
@@ -223,7 +223,7 @@ def test_queue_on_another_correction_is_refused(tmp_path: Path) -> None:
 
 def test_second_queue_keeps_its_own_verdicts(tmp_path: Path) -> None:
     """An audit queue beside the review shares the edit log but not the verdicts."""
-    from omero_screen_napari.review_queue import (
+    from omero_screen_track.queue_file import (
         decisions_path,
         latest_decisions,
     )

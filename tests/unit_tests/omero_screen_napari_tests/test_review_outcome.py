@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import pandas as pd
 import pytest
 from omero_screen_napari.review.session import ReviewSession
-from omero_screen_napari.review_queue import read_queue
+from omero_screen_track.queue_file import read_queue
 from omero_screen_track import corrections
 from omero_screen_track import review_queue as rq
 from omero_screen_track.edit import EditLog
