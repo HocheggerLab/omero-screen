@@ -147,11 +147,11 @@ def port_open(
         return False
 
 
-def can_login() -> bool:
+def can_login(host: str = HOST) -> bool:
     """Whether ``root`` can log in (the server is up, not just its port)."""
     from omero.gateway import BlitzGateway
 
-    conn = BlitzGateway(USERNAME, PASSWORD, host=HOST, port=PORT)
+    conn = BlitzGateway(USERNAME, PASSWORD, host=host, port=PORT)
     try:
         return bool(conn.connect())
     except Exception:  # noqa: BLE001 - any failure means "not ready yet"

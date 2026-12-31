@@ -1,8 +1,10 @@
 # Local OMERO server for trying omero-screen and for development tests:
 # PostgreSQL, OMERO.server (port 4064) and OMERO.web (http://localhost:4080).
 #
-# Run it with `omero-screen server start|stop|status|remove`, or from a
-# checkout with scripts/manage_test_server.sh. Login: root / omero.
+# Run it with `omero-screen server start|stop|status|remove`. Login: root /
+# omero, so it is only reachable from this machine. A checkout's
+# scripts/manage_test_server.sh runs a second copy for integration tests, with
+# its own project name and OMERO_SCREEN_SERVER_BIND=127.0.0.2.
 #
 # The manics images are multi-arch, so they run natively on Apple silicon;
 # the official openmicroscopy images are amd64-only.
@@ -36,8 +38,8 @@ services:
     networks:
       - omero
     ports:
-      - "4063:4063"
-      - "4064:4064"
+      - "${OMERO_SCREEN_SERVER_BIND:-127.0.0.1}:4063:4063"
+      - "${OMERO_SCREEN_SERVER_BIND:-127.0.0.1}:4064:4064"
     volumes:
       - "omero:/OMERO"
     ulimits:
@@ -52,7 +54,7 @@ services:
     networks:
       - omero
     ports:
-      - "4080:4080"
+      - "${OMERO_SCREEN_SERVER_BIND:-127.0.0.1}:4080:4080"
 
 networks:
   omero:

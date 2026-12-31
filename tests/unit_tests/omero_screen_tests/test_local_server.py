@@ -59,7 +59,10 @@ def test_compose_file_is_packaged_with_a_fixed_project_name() -> None:
     assert f"\nname: {local_server.PROJECT}\n" in text
     for service in ("database:", "omeroserver:", "omeroweb:"):
         assert service in text
-    assert '"4080:4080"' in text
+    for port in (4063, 4064, 4080):  # root/omero: this machine only
+        assert (
+            f'"${{OMERO_SCREEN_SERVER_BIND:-127.0.0.1}}:{port}:{port}"' in text
+        )
 
 
 def test_project_is_not_the_one_of_a_checkout() -> None:
