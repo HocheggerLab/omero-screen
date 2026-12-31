@@ -48,18 +48,23 @@ Never run the pipeline on a login node. Submit it as a job from the user's
 work space (not from inside a source checkout):
 
 ```bash
-omero-screen-sbatch <plate_id> [<plate_id> ...] [pipeline options]
-omero-screen-sbatch 1821 --no-submit         # write the job script only, to check it
-omero-screen-sbatch 1821 1822 --stitch --track
+omero-screen submit <plate_id> [<plate_id> ...] [pipeline options]
+omero-screen submit 1821 --dry-run           # print the job script only, to check it
+omero-screen submit 1821 1822 --stitch --track
 squeue -u $USER
 ```
 
-One job per plate by default. Job options: `--hours N` (24), `-m/--memory N`
-(32 GB), `--gpu/--no-gpu`, `--class` (partition, `gpu`), `-u/--username`
-(also the e-mail address `<username>@sussex.ac.uk`). The job checks the GPU,
-runs the pipeline, logs to `os<plate>.<pid>.<jobid>.out` in the current
-folder and e-mails at the end. `omero-screen-sbatch -h` lists everything. The
-templates are set up for the Sussex HPC.
+One job per plate; it takes every pipeline option. Job options: `--hours N`
+(24), `-m/--memory N` (32 GB), `--gpu/--no-gpu`, `--partition` and `--email`.
+Their defaults come from `[cluster]` in the site profile (`sussex` is set up)
+or the user config. The command checks the login first and submits nothing if
+it is incomplete. The job tests the GPU, runs the pipeline, logs to
+`os<plate>.<job>.out` in the current folder; SLURM e-mails at the end.
+`omero-screen submit --help` lists everything.
+
+If `submit` "is not a valid integer", the release is older than the command:
+update, or use `omero-screen-sbatch` (deprecated; `--no-submit` writes the
+script to a file).
 
 ## What a run does
 

@@ -1,6 +1,6 @@
 ---
 name: omero-screen
-description: Run and troubleshoot OMERO-Screen, the Hochegger lab's high-content imaging pipeline (OMERO → Cellpose → measurements → CellView → figures). Use for checking or fixing an install (`omero-screen doctor`, `setup`, login or VPN problems), running the pipeline on OMERO plates (segmentation, stitching, tracking, `--inference` classifiers), submitting cluster jobs (`omero-screen-sbatch`), importing and exporting CellView data, cell-cycle and feature plots with omero-screen-plots, browsing plates in napari, and galleries or well images with `omero-screen-images`. Typical requests - "analyse plate 1234", "my login fails", "import plate 1234 into CellView", "plot p21 per condition", "show me well B3". For training a cell classifier use cellclass-train; for reviewing tracked cells use track-review.
+description: Run and troubleshoot OMERO-Screen, the Hochegger lab's high-content imaging pipeline (OMERO → Cellpose → measurements → CellView → figures). Use for checking or fixing an install (`omero-screen doctor`, `setup`, login or VPN problems), running the pipeline on OMERO plates (segmentation, stitching, tracking, `--inference` classifiers), submitting cluster jobs (`omero-screen submit`), importing and exporting CellView data, cell-cycle and feature plots with omero-screen-plots, browsing plates in napari, and galleries or well images with `omero-screen-images`. Typical requests - "analyse plate 1234", "my login fails", "import plate 1234 into CellView", "plot p21 per condition", "show me well B3". For training a cell classifier use cellclass-train; for reviewing tracked cells use track-review.
 ---
 
 # OMERO-Screen
@@ -40,7 +40,11 @@ covers, in the lab style described there, and say that it is custom.
 - **Installed release** (most users): `command -v omero-screen` points into
   `~/.local/bin`. Run commands directly (`omero-screen …`), never `uv run`.
   Settings come from `~/.config/omero-screen/config.toml`, written by
-  `omero-screen setup`. There is no repository; don't suggest repo scripts,
+  `omero-screen setup`. For Python code that imports omero-screen, CellView or
+  the plots, run `omero-screen-python script.py`: the system `python3` does
+  not have these packages. (No such command: an older release; use
+  `"$(dirname "$(readlink -f "$(command -v omero-screen)")")/python"`.)
+  There is no repository; don't suggest repo scripts,
   `.env` files or `--env`.
 - **Developer checkout**: the user works in a clone and runs `uv run …`.
   Only then read `references/developer.md`.
@@ -66,7 +70,7 @@ Many users are biologists who know chat assistants but not the terminal.
 
 - **Ask first** before anything that writes to OMERO, CellView or the user's
   install: running the pipeline (`omero-screen <plate>`, `--delete`,
-  `omero-screen-sbatch`), `omero-screen models publish`,
+  `omero-screen submit`), `omero-screen models publish`,
   `cellview import`/`delete`/`clean`/`curate`, `omero-train delete`,
   `omero-screen self update`/`self uninstall`. Reading, looking and plotting
   need no permission.
@@ -103,7 +107,7 @@ omero-screen 1234                           # run a plate (ask first)
 omero-screen 1234 --segmentation            # masks only
 omero-screen 1234 --delete                  # segment again from scratch
 omero-screen 1234 --inference micronuclei   # with a published classifier
-omero-screen-sbatch 1234 --stitch --track   # on an HPC cluster: submit a job
+omero-screen submit 1234 --stitch --track   # on an HPC cluster: submit a job
 
 cellview projects                           # what's in the database
 cellview import plate 1234                  # results from OMERO into CellView (ask first)

@@ -83,6 +83,7 @@ A password still in the system keychain (setups before the password file):
 
 ```bash
 omero-screen models pull stock            # stock Cellpose 3 models (the installer does this)
+omero-screen models pull cpsam            # Cellpose 4 (1.2 GB): do this before submitting cluster jobs
 omero-screen models pull hocheggerlab     # the lab's Cellpose models
 omero-screen models publish NAME.pt       # upload a classifier (+ its .json) for --inference; ask first
 ```
@@ -102,7 +103,7 @@ export OMERO_SCREEN_HOME=/mnt/lustre/users/<group>/$USER/omero-screen-install
 ```
 
 (in `~/.bashrc`). Never run the pipeline on the login node: submit jobs with
-`omero-screen-sbatch` (`references/pipeline.md`). Test a GPU node first:
+`omero-screen submit` (`references/pipeline.md`). Test a GPU node first:
 
 ```bash
 sbatch -p gpu --gres=gpu:1 --mem=8G --time=00:10:00 -o doctor-%j.out \
@@ -128,5 +129,5 @@ OMERO_SCREEN_CACHE_PATH=~/omero-cache
 | `command not found: omero-screen` | Open a new terminal (the installer updated `PATH`), or run `uv tool update-shell` |
 | Can't connect to OMERO | VPN; then `omero-screen setup` |
 | A setting isn't what you expect | `omero-screen config show` names its source |
-| `Failed to hardlink files` during install | Install and uv's cache are on different filesystems: set `OMERO_SCREEN_HOME` beside the cache |
+| `Failed to hardlink files` or `different filesystems` during install | Install and uv's cache are on different filesystems: set `OMERO_SCREEN_HOME` beside the cache |
 | `Compute device: CPU only` on the cluster | That's the login node; check in a GPU job (above) |
