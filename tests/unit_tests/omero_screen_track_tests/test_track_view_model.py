@@ -619,3 +619,28 @@ def test_plate_loader_choices(tmp_path: Path) -> None:
     loader.set_review_dir("C3", None)
     assert not loader.interactive("C3")
     assert loader.review_dir("C3") is None
+
+
+def test_slow_annotations_subprocess_matches_in_process() -> None:
+    """The worker process (``python -m`` this module) returns the same result."""
+    det, curated = _toy()
+    inputs = m.WellInputs(
+        det=det,
+        curated=curated,
+        well="C2",
+        edits=[],
+        records={},
+        queue={},
+        window=(0, 9),
+        interval_minutes=20.0,
+    )
+    here = m.slow_annotations(inputs)
+    there = m.run_slow_annotations_subprocess(inputs, timeout=120)
+    assert type(there) is m.SlowAnnotations
+    assert there.errors == here.errors
+    assert there.pooled == here.pooled
+    for name in ("fates", "phases", "boundaries"):
+        a, b = getattr(here, name), getattr(there, name)
+        assert (a is None) == (b is None), name
+        if a is not None:
+            pd.testing.assert_frame_equal(a, b)
