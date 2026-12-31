@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Script to submit Omero Screen jobs to a SLURM cluster."""
+"""Script to submit Omero Screen jobs to a SLURM cluster.
+
+Deprecated: use ``omero-screen submit``. This script is kept, unchanged but for
+a hint, because some of its options have no counterpart there
+(``--no-multi-submit``, ``--no-exec``) or behave differently (``--no-submit``
+writes a file, ``-u`` names a Sussex login, abbreviated options work).
+"""
 
 import argparse
 import getpass
@@ -404,6 +410,11 @@ def _parse_args() -> argparse.Namespace:
 def main() -> None:
     """Submit one SLURM job per plate (or one for all of them)."""
     args = _parse_args()
+    print(
+        "Note: omero-screen-sbatch is deprecated; use `omero-screen submit` "
+        "(same pipeline options; --dry-run instead of --no-submit).",
+        file=sys.stderr,
+    )
 
     plate_batches = [[x] for x in args.ID] if args.multi_submit else [args.ID]
     del args.ID

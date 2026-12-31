@@ -34,3 +34,9 @@ def test_a_missing_env_file_is_only_an_error_when_asked_for(tmp_path: Path) -> N
     result = _job_script(tmp_path, "--env", "no-such-env")
     assert result.returncode != 0
     assert ".env.no-such-env" in result.stderr
+
+
+def test_points_to_the_new_command(tmp_path: Path) -> None:
+    result = _job_script(tmp_path)
+    assert "omero-screen submit" in result.stderr
+    assert "deprecated" not in result.stdout

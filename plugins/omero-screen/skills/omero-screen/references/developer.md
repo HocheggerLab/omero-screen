@@ -22,7 +22,7 @@ pre-commit install
 
 uv only, never pip. `zeroc-ice` comes from the lab's wheel index, configured
 in `pyproject.toml`. After a `git pull`, run `uv sync` (jobs submitted with
-`uv run python bin/sbatch_omero_screen.py` use the checkout's `.venv` as is).
+`uv run omero-screen submit` use the checkout's `.venv` as is).
 
 The workspace has the root package plus `packages/omero-utils`,
 `omero-screen-napari`, `omero-screen-plots`, `cellview`, `cellclass` and
@@ -95,5 +95,4 @@ go to the production CellView database; use a temporary one.
   `uv run python scripts/diagnose_stitch_seams.py <plate_id>` (a peak at *d*
   px means `overlap` is short by *d*).
 - HPC job submission from the checkout:
-  `uv run python bin/sbatch_omero_screen.py <plate_id> …` (same options as
-  `omero-screen-sbatch`).
+  `uv run omero-screen submit <plate_id> …`.

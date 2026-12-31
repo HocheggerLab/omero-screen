@@ -11,6 +11,11 @@ port = 4064
 # suggests the first existing match ({user} is your login name).
 [cluster]
 work_dirs = ["/mnt/lustre/users/*/{user}"]
+# Defaults of `omero-screen submit`; e-mail goes to <login name>@mail_domain.
+partition = "gpu"
+memory_gb = 32
+hours = 24
+mail_domain = "sussex.ac.uk"
 
 # Stitch calibrations per objective, chosen by the plate's pixel size.
 # 10x: long-standing lab values, confirmed on plate 3868 (no duplicated objects

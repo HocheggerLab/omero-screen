@@ -107,7 +107,8 @@ You are ready for [your first plate](first-plate.qmd).
    everything, including napari, CellView, the plotting library and
    classifier training (cellclass with Weights & Biases), into
    `~/.local/share/omero-screen`;
-3. puts the commands (`omero-screen`, `cellview`, `cellclass`, `napari`, …) in
+3. puts the commands (`omero-screen`, `cellview`, `cellclass`, `napari`, …, and
+   `omero-screen-python`, the Python that has all these packages) in
    uv's command directory (normally `~/.local/bin`) and adds that directory to
    your shell `PATH` automatically if needed (you do not need to edit `.zshrc`
    yourself);
@@ -132,6 +133,7 @@ Set these as environment variables before `sh`, for example
 | `--notebooks` (or `OMERO_SCREEN_NOTEBOOKS=1`) | add JupyterLab, for `cellview explore` with Jupyter (`.ipynb`) templates such as `cellcycle_jupyter`. Not installed by default: the default explore template is a marimo notebook, and marimo is always installed. An update keeps the choice |
 | `OMERO_SCREEN_HEADLESS` | `1`: install without the napari GUI; `0`: with it. By default the install is headless on an HPC cluster (SLURM present) or with glibc older than 2.34, and has the GUI elsewhere. An update keeps the choice of the install it replaces |
 | `UV_HTTP_TIMEOUT` | download timeout in seconds; the installer uses 300 unless you set it (uv's own 30 s is too short behind some proxies) |
+| `UV_LINK_MODE` | how uv puts packages in place; the installer uses `copy` when the install and uv's cache are on different filesystems, unless you set it |
 | `UV_COMPILE_BYTECODE_TIMEOUT` | per-file compile timeout in seconds; the installer uses 600 unless you set it (uv's own 60 s is too short on a busy cluster filesystem) |
 
 ### What goes where
@@ -342,8 +344,8 @@ source ~/.bashrc
 ```
 
 Don't point `OMERO_SCREEN_HOME` at a source checkout. If install and cache are
-on different filesystems, uv warns `Failed to hardlink files` and copies
-everything: on Artemis that took 45 minutes instead of under 2.
+on different filesystems, the installer says so and copies everything: on
+Artemis that took 45 minutes instead of under 2.
 
 **3. Run the installer** on the login node:
 
@@ -389,15 +391,21 @@ which is `CPU only` on a login node; the GPU is checked in step 7.
 
 **6. Fetch the models once, on the login node,** so that parallel jobs don't
 all download them at the same time. The stock models came with the
-installer; for the lab's own models:
+installer. On a GPU node the default is Cellpose 4 (`cpsam`, 1.2 GB):
+
+```bash
+omero-screen models pull cpsam
+```
+
+To use the lab's own models instead:
 
 ```bash
 omero-screen models pull hocheggerlab
 ```
 
 and set `model_set = "hocheggerlab"` under `[segmentation]` in
-`~/.config/omero-screen/config.toml`. On a GPU node with no model set, the
-default is Cellpose 4 (`cpsam`), which downloads on first use (1.2 GB).
+`~/.config/omero-screen/config.toml`. `omero-screen doctor` warns when a model
+your runs will use is not downloaded.
 
 **7. Test a GPU node** with a 10-minute job that only runs the check:
 
@@ -412,19 +420,20 @@ cat doctor-*.out
 Look for `Compute device: CUDA …` and `OMERO connection: connected`. The
 PyTorch build needs an NVIDIA driver for CUDA 12 (driver 525 or newer).
 
-**8. Submit plates** from your work space with `omero-screen-sbatch`:
+**8. Submit plates** from your work space with `omero-screen submit`:
 
 ```bash
 cd /mnt/lustre/users/<group>/$USER
-omero-screen-sbatch 12345 --no-submit     # writes the job script only: check it
-omero-screen-sbatch 12345                 # submit; one job per plate
-omero-screen-sbatch 12345 67890 --stitch --track
+omero-screen submit 12345 --dry-run       # prints the job script only: check it
+omero-screen submit 12345                 # submit; one job per plate
+omero-screen submit 12345 67890 --stitch --track
 squeue -u $USER
 ```
 
 Each job checks the GPU first, runs the pipeline with the options you gave,
-logs to `os<plate>.<pid>.<jobid>.out` in that folder, and e-mails
-`<your login>@sussex.ac.uk` when it ends (`-u` changes the login). Job options (memory, hours, partition) are in
+logs to `os<plate>.<job>.out` in that folder, and e-mails
+`<your login>@sussex.ac.uk` when it ends (`--email` changes the address). Job
+options (memory, hours, partition) and other clusters are in
 [Running on a SLURM cluster](hpc.qmd).
 
 **9. Update** on the login node, as anywhere else:
@@ -440,14 +449,14 @@ previous release is kept, so wait for running jobs before updating twice).
 **10. Claude on the cluster** (optional): with Claude Code on the login
 node, add the plugin as in [step 5 of the quick install](#quick-install-macos-and-linux).
 The skills know the cluster rules: Claude checks the install and submits
-plates with `omero-screen-sbatch`, and never runs the pipeline or training on
+plates with `omero-screen submit`, and never runs the pipeline or training on
 the login node.
 
 ### When something goes wrong on the cluster
 
 | You see | Meaning | Do |
 |---|---|---|
-| `Failed to hardlink files; falling back to full copy` | install and uv's cache on different filesystems | install beside the cache (step 2) |
+| `… are on different filesystems: copying the packages` | install and uv's cache on different filesystems | install beside the cache (step 2) |
 | `Failed to download … network timeout` | the proxy was slow | run the install line again (the installer already allows 300 s) |
 | `Bytecode timed out` | the filesystem stalled on one file | run the install line again |
 | The installer seems stuck after `Installed … packages` | it is compiling, quietly | wait; `top -u $USER` shows `python` working |

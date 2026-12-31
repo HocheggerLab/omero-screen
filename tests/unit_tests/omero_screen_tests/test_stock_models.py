@@ -64,3 +64,25 @@ def test_missing_lists_absent_files(
     (tmp_path / "cyto3").write_bytes(b"x")
     assert "cyto3" not in stock_models.missing()
     assert "nucleitorch_0" in stock_models.missing()
+
+
+def test_cpsam_comes_from_a_fixed_revision() -> None:
+    (url,) = stock_models.sources("cpsam")
+    assert url.startswith("https://huggingface.co/mouseland/cellpose-sam/")
+    assert "/main/" not in url
+
+
+def test_model_file_follows_cellposes_names(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CELLPOSE_LOCAL_MODELS_PATH", str(tmp_path))
+    for model, name in {
+        "cp3:nuclei": "nucleitorch_0",
+        "cp3:cyto3": "cyto3",
+        "cp4:cpsam": "cpsam",
+        "mine": "mine",
+    }.items():
+        assert stock_models.model_file(model) == tmp_path / name
+    own = tmp_path / "elsewhere"
+    own.write_bytes(b"x")
+    assert stock_models.model_file(f"cp3:{own}") == own
