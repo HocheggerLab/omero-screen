@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from omero_screen_track.edit import Curated
-from omero_screen_napari.review import track_view_model as tvm
+from omero_screen_track import track_view_model as tvm
 
 WELL = "C2"
 
@@ -301,7 +301,7 @@ def test_review_widget_docks_view_and_opens_picked_cell(
     from omero_screen_napari._review_widget import TrackReviewWidget
     from omero_screen_napari.review.session import ReviewSession
     from omero_screen_napari.review.track_view import TrackViewWidget
-    from omero_screen_napari.review_queue import ReviewItem, write_queue
+    from omero_screen_track.queue_file import ReviewItem, write_queue
 
     det, curated = synthetic_well()
     q = tmp_path / "queue.json"
@@ -318,11 +318,11 @@ def test_review_widget_docks_view_and_opens_picked_cell(
         patch.object(TrackReviewWidget, "_redraw"),
         patch("omero_screen_napari._review_widget.notifications"),
         patch(
-            "omero_screen_napari.review.cells.CellSource.well",
+            "omero_screen_track.cell_source.CellSource.well",
             return_value=(det, curated),
         ),
         patch(
-            "omero_screen_napari.review.track_view_model.slow_annotations",
+            "omero_screen_track.track_view_model.slow_annotations",
             return_value=tvm.SlowAnnotations(),
         ),
     ]

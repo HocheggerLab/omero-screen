@@ -3,7 +3,7 @@
 Every curated track of the well is a column, time runs down (tick labels in
 hours), daughters fork from their mother at the division. One node per
 frame with a mask; a frame without one is a dashed edge. The layout and
-colours come from :mod:`omero_screen_napari.review.track_view_model`; this
+colours come from :mod:`omero_screen_track.track_view_model`; this
 module only draws them with pyqtgraph.
 
 Opened from the Track Review widget (**Track view** button), which passes a
@@ -36,6 +36,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import pyqtgraph as pg
+from omero_screen_track import track_view_model as tvm
 from qtpy.QtCore import QFileSystemWatcher, QPointF, Qt, QTimer
 from qtpy.QtGui import QCloseEvent
 from qtpy.QtWidgets import (
@@ -50,8 +51,6 @@ from qtpy.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-
-from omero_screen_napari.review import track_view_model as tvm
 
 BACKGROUND = "#262930"  # napari's dark theme
 FOREGROUND = "#c8c8c8"

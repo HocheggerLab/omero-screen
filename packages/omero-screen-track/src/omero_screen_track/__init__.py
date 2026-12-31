@@ -13,11 +13,14 @@ Modules:
 - ``fate`` / ``phases``: cell fates and PIP-FUCCI cell-cycle phases.
 - ``debris``: debris classification.
 - ``review_queue``: sampling cells for review.
+- ``queue_file``: the queue, decisions and drafts files of a review.
+- ``cell_source``: a plate's curated lineages, cached per well.
+- ``track_view_model``: the lineage overview behind napari's track view.
 - ``plate``: plate-level repair and curation over CellView.
 - ``corrections``: stored track corrections.
 
-Moved from ``cellview.tracks`` (#75); that path remains as an alias for one
-release.
+Moved from ``cellview.tracks`` and napari's ``review`` (#75); the old paths
+remain as aliases for one release.
 """
 
 __version__ = "0.12.0"

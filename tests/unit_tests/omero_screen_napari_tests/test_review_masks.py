@@ -111,7 +111,7 @@ def test_separation_keeps_the_reporter_positive_part(tmp_path, monkeypatch) -> N
     and written as one new track, undone in one step."""
     from omero_screen_napari.review import masks
     from omero_screen_napari.review.session import ReviewSession
-    from omero_screen_napari.review_queue import ReviewItem, write_queue
+    from omero_screen_track.queue_file import ReviewItem, write_queue
 
     image, nuclei, det, curated, cell = _merged_well()
     q = tmp_path / "queue.json"
@@ -302,7 +302,7 @@ def _touching_well():
 def _split_session(tmp_path, monkeypatch, item_id="C2-t0-L1"):
     from omero_screen_napari.review import masks
     from omero_screen_napari.review.session import ReviewSession
-    from omero_screen_napari.review_queue import ReviewItem, write_queue
+    from omero_screen_track.queue_file import ReviewItem, write_queue
 
     image, nuclei, det, curated = _touching_well()
     q = tmp_path / "queue.json"

@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 from omero_screen_track.edit import Curated, Edit
-from omero_screen_napari.review import track_view_model as m
+from omero_screen_track import track_view_model as m
 
 
 def _toy() -> tuple[pd.DataFrame, Curated]:
@@ -508,6 +508,58 @@ def test_hmm_only_inside_the_window() -> None:
     assert slow.phases is not None and slow.phases["frame"].max() <= 6
 
 
+def _h2b_inputs(dna: bool) -> m.WellInputs:
+    """The toy well as an H2B / tubulin plate, with or without a DNA column."""
+    det, curated = _toy()
+    det = det.rename(columns={"pip": "h2b", "geminin": "tubulin"})
+    if dna:
+        det["dna"] = 5.0
+    return m.WellInputs(
+        det=det,
+        curated=curated,
+        well="C2",
+        edits=[],
+        records={},
+        queue={},
+        window=(0, 9),
+        interval_minutes=20.0,
+    )
+
+
+def test_h2b_walker_without_dna_skips_fates() -> None:
+    """No DNA column: the H2B walker's content would be all zero, so no fates (#97)."""
+    slow = m.slow_annotations(_h2b_inputs(dna=False), hmm=False)
+    assert slow.fates is None
+    assert len(slow.errors) == 1
+    assert "h2b_tub" in slow.errors[0] and "DNA" in slow.errors[0]
+
+
+def test_h2b_walker_with_dna_runs() -> None:
+    """With a DNA column the H2B walker runs and reports fates."""
+    slow = m.slow_annotations(_h2b_inputs(dna=True), hmm=False)
+    assert not slow.errors
+    assert slow.fates is not None and not slow.fates.empty
+
+
+def test_fucci_walker_without_dna_still_runs() -> None:
+    """FUCCI continuity does not use DNA: a table without it still gets fates."""
+    det, curated = _toy()
+    assert "dna" not in det
+    inputs = m.WellInputs(
+        det=det,
+        curated=curated,
+        well="C2",
+        edits=[],
+        records={},
+        queue={},
+        window=(0, 9),
+        interval_minutes=20.0,
+    )
+    slow = m.slow_annotations(inputs, hmm=False)
+    assert not slow.errors
+    assert slow.fates is not None and not slow.fates.empty
+
+
 # -- review directories ----------------------------------------------------------------
 
 
@@ -546,7 +598,7 @@ def test_plate_loader_choices(tmp_path: Path) -> None:
     """The session's well is interactive; others read-only, from their dirs."""
     from types import SimpleNamespace
 
-    from omero_screen_napari.review_queue import ReviewItem
+    from omero_screen_track.queue_file import ReviewItem
 
     _review_dir(tmp_path / "review_agent", ["C2"], decided=200)
     c3 = _review_dir(tmp_path / "review_agent_c3", ["C3"], decided=50)
@@ -567,3 +619,28 @@ def test_plate_loader_choices(tmp_path: Path) -> None:
     loader.set_review_dir("C3", None)
     assert not loader.interactive("C3")
     assert loader.review_dir("C3") is None
+
+
+def test_slow_annotations_subprocess_matches_in_process() -> None:
+    """The worker process (``python -m`` this module) returns the same result."""
+    det, curated = _toy()
+    inputs = m.WellInputs(
+        det=det,
+        curated=curated,
+        well="C2",
+        edits=[],
+        records={},
+        queue={},
+        window=(0, 9),
+        interval_minutes=20.0,
+    )
+    here = m.slow_annotations(inputs)
+    there = m.run_slow_annotations_subprocess(inputs, timeout=120)
+    assert type(there) is m.SlowAnnotations
+    assert there.errors == here.errors
+    assert there.pooled == here.pooled
+    for name in ("fates", "phases", "boundaries"):
+        a, b = getattr(here, name), getattr(there, name)
+        assert (a is None) == (b is None), name
+        if a is not None:
+            pd.testing.assert_frame_equal(a, b)

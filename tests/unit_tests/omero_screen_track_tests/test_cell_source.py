@@ -6,7 +6,7 @@ from typing import Any
 
 import pandas as pd
 import pytest
-from omero_screen_napari.review.cells import CellSource
+from omero_screen_track.cell_source import CellSource
 
 
 @pytest.fixture
