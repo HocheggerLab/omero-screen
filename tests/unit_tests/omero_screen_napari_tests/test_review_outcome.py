@@ -200,3 +200,23 @@ def test_one_well_is_followed_once_for_concurrent_requests(
         got = list(pool.map(s.automatic_outcome, ["C2-t5-L2"] * 4))
     assert [g.outcome for g in got] == ["lost"] * 4
     assert follows == ["C2"]
+
+
+def test_result_of_an_old_window_is_not_kept_after_a_reload(
+    tmp_path: Path, follows: list[str], monkeypatch
+) -> None:
+    """A worker that finishes after the queue got another window stores nothing usable."""
+    s = ReviewSession(_queue(tmp_path, {"start": 5, "stop": 8}))
+    counted = rq.follow_well
+
+    def reloaded_meanwhile(*args, **kwargs):
+        fates = counted(*args, **kwargs)
+        monkeypatch.setattr(rq, "follow_well", counted)
+        _queue(tmp_path, {"start": 5, "stop": 25})
+        s.reload_queue()
+        return fates
+
+    monkeypatch.setattr(rq, "follow_well", reloaded_meanwhile)
+    assert s.automatic_outcome("C2-t5-L2").outcome == "no_mitosis"  # to t8
+    assert s.automatic_outcome("C2-t5-L2").outcome == "lost"  # to t25
+    assert follows == ["C2", "C2"]
