@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
+from loguru import logger
 
 if TYPE_CHECKING:
     from omero_screen_track.edit import Curated, Edit
@@ -1410,12 +1411,28 @@ def slow_annotations(
     fate_walker = resolve_walker(
         [c for c in tracks.columns if not c.endswith("_max")], 2
     )
+    if (
+        walker
+        and fate_walker is not None
+        and fate_walker.needs_dna
+        and "dna" not in tracks
+    ):
+        # Content (DNA mean x area) would be all zero: every continuity,
+        # phase and dna_jump call would be meaningless (#97).
+        msg = (
+            f"fate walker: '{fate_walker.name}' needs a DNA column, "
+            "which this well's table lacks; fates skipped"
+        )
+        logger.warning(f"Well {inputs.well}: {msg}.")
+        out.errors.append(msg)
+        fate_walker = None
     if walker and fate_walker is not None:
         from omero_screen_track.edit import confirmed_frames
         from omero_screen_track.fate import apply_annotations, follow_cells
 
         try:
             if "dna" not in tracks:
+                # FUCCI only uses DNA for death / condensation checks.
                 tracks["dna"] = tracks["area"] * 0.0
             shape = (int(det["y"].max()) + 1, int(det["x"].max()) + 1)
             live = live_edits(inputs.edits, inputs.well)

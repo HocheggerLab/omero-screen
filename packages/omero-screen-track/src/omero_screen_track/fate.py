@@ -789,10 +789,12 @@ class Walker:
     Subclasses name the marker columns compared across bridges and steps
     (:attr:`markers`), the one whose fall marks a wrong link (:attr:`jump`)
     and how the reporters call phases, mitotic track ends, daughters, exits,
-    expression and G2.
+    expression and G2. :attr:`needs_dna` says whether the markers are
+    derived from the ``dna`` column, so the walker means nothing without it.
     """
 
     name: ClassVar[str] = ""
+    needs_dna: ClassVar[bool] = False
     markers: ClassVar[tuple[str, ...]] = ()
     jump: ClassVar[str] = ""
     jump_flag: ClassVar[str] = ""
@@ -934,6 +936,7 @@ class H2BTubWalker(Walker):
     jump: ClassVar[str] = "content"
     jump_flag: ClassVar[str] = "dna_jump"
     state_columns: ClassVar[tuple[str, ...]] = ("h2b", "dna", "content")
+    needs_dna: ClassVar[bool] = True
 
     def prepare(self, tracks: pd.DataFrame) -> pd.DataFrame:
         """Rename the H2B columns and add ``content`` (DNA mean times area)."""

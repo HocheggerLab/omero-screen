@@ -508,6 +508,58 @@ def test_hmm_only_inside_the_window() -> None:
     assert slow.phases is not None and slow.phases["frame"].max() <= 6
 
 
+def _h2b_inputs(dna: bool) -> m.WellInputs:
+    """The toy well as an H2B / tubulin plate, with or without a DNA column."""
+    det, curated = _toy()
+    det = det.rename(columns={"pip": "h2b", "geminin": "tubulin"})
+    if dna:
+        det["dna"] = 5.0
+    return m.WellInputs(
+        det=det,
+        curated=curated,
+        well="C2",
+        edits=[],
+        records={},
+        queue={},
+        window=(0, 9),
+        interval_minutes=20.0,
+    )
+
+
+def test_h2b_walker_without_dna_skips_fates() -> None:
+    """No DNA column: the H2B walker's content would be all zero, so no fates (#97)."""
+    slow = m.slow_annotations(_h2b_inputs(dna=False), hmm=False)
+    assert slow.fates is None
+    assert len(slow.errors) == 1
+    assert "h2b_tub" in slow.errors[0] and "DNA" in slow.errors[0]
+
+
+def test_h2b_walker_with_dna_runs() -> None:
+    """With a DNA column the H2B walker runs and reports fates."""
+    slow = m.slow_annotations(_h2b_inputs(dna=True), hmm=False)
+    assert not slow.errors
+    assert slow.fates is not None and not slow.fates.empty
+
+
+def test_fucci_walker_without_dna_still_runs() -> None:
+    """FUCCI continuity does not use DNA: a table without it still gets fates."""
+    det, curated = _toy()
+    assert "dna" not in det
+    inputs = m.WellInputs(
+        det=det,
+        curated=curated,
+        well="C2",
+        edits=[],
+        records={},
+        queue={},
+        window=(0, 9),
+        interval_minutes=20.0,
+    )
+    slow = m.slow_annotations(inputs, hmm=False)
+    assert not slow.errors
+    assert slow.fates is not None and not slow.fates.empty
+
+
 # -- review directories ----------------------------------------------------------------
 
 
