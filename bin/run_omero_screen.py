@@ -498,8 +498,8 @@ def main() -> None:
 
         run(sys.argv[1:])
         return
-    from omero_screen.stock_models import ModelDownloadError
-
+    # Do not import omero_screen here: its import reads .env.{ENV} and
+    # OMERO_SCREEN_CONFIG, which --env and --config only set while cli runs.
     try:
         cli.main(standalone_mode=False)
     except click.exceptions.Abort:
@@ -509,7 +509,11 @@ def main() -> None:
         sys.exit(e.exit_code)
     except click.exceptions.Exit as e:
         sys.exit(e.exit_code)
-    except ModelDownloadError as e:
+    except Exception as e:
+        from omero_screen.stock_models import ModelDownloadError
+
+        if not isinstance(e, ModelDownloadError):
+            raise
         click.echo(f"Error: {e}", err=True)
         sys.exit(1)
 
