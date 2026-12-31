@@ -133,9 +133,12 @@ def _agg_multinucleates(
             agg_functions[col] = lambda x: tuple(x)
         else:
             agg_functions[col] = "mean"
-    return df.groupby(str_cols + ["image_id", "Cyto_ID"], as_index=False).agg(
-        agg_functions
-    )
+    # dropna=False: a text column that is empty for some cells (e.g. a
+    # classifier column only some wells have, after a --well merge) must not
+    # drop those cells, which pandas does for NaN group keys by default.
+    return df.groupby(
+        str_cols + ["image_id", "Cyto_ID"], as_index=False, dropna=False
+    ).agg(agg_functions)
 
 
 def _delete_duplicates(df: pd.DataFrame) -> pd.DataFrame:

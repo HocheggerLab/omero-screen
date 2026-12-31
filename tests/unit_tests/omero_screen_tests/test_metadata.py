@@ -425,8 +425,8 @@ def test_validate_well_data_wrong_well_order():
     assert parser.well_conditions("A2")["condition"] == "ctrl"
 
 
-def test_validate_well_data_missing_well():
-    """Test that a missing well raises an error."""
+def test_validate_well_data_duplicate_well():
+    """Test that a well listed twice raises an error."""
     parser = MockParser(
         well_data={
             "Well": ["A1", "A1"],  # Duplicate well
@@ -436,8 +436,23 @@ def test_validate_well_data_missing_well():
         plate_wells=["A1", "A2"],
     )
     errors = parser._validate_well_data()
-    assert len(errors) == 1
-    assert any("Missing wells in metadata" in error for error in errors)
+    assert errors == ["Duplicate wells in metadata: A1"]
+
+
+def test_validate_well_data_unlisted_well_is_skipped(caplog):
+    """A partial layout is valid; the unlisted wells are named in a warning."""
+    parser = MockParser(
+        well_data={
+            "Well": ["A1"],
+            "cell_line": ["RPE1"],
+            "condition": ["ctrl"],
+        },
+        plate_wells=["A1", "A2", "B1"],
+    )
+    assert parser._validate_well_data() == []
+    assert "Wells not listed in the metadata are skipped: A2, B1" in (
+        caplog.text
+    )
 
 
 def test_validate_well_data_extra_well():
@@ -466,12 +481,11 @@ def test_validate_well_data_multiple_errors():
         plate_wells=["A1", "A2"],
     )
     errors = parser._validate_well_data()
-    assert (
-        len(errors) == 4
-    )  # Non-list value error, well order error, and well position validation error
+    # Non-list value, length and extra-well errors; the unlisted well A1
+    # is only a warning.
+    assert len(errors) == 3
     assert any(
         "Values must be lists for all keys" in error for error in errors
     )
-    assert any("Missing wells in metadata" in error for error in errors)
     assert any("Extra wells in metadata" in error for error in errors)
     assert any("cell_line" in error for error in errors)

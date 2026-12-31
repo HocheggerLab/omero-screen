@@ -93,7 +93,7 @@ class ArgparseCompatCommand(click.Command):
 
 @click.command(
     cls=ArgparseCompatCommand,
-    variadic_options=("--inference",),
+    variadic_options=("--inference", "--well"),
     optional_value_options={"--track": TRACK_DEFAULT_MODEL},
     context_settings={"help_option_names": ["-h", "--help"]},
 )
@@ -128,6 +128,19 @@ class ArgparseCompatCommand(click.Command):
     multiple=True,
     metavar="MODEL",
     help="Inference model filename(s). Accepts one or more values.",
+)
+@click.option(
+    "--well",
+    "wells",
+    multiple=True,
+    metavar="WELL",
+    help=(
+        "Run only these wells of the plate (e.g. --well A1 B12). Uses the "
+        "plate's existing metadata and writes none, so the plate must have "
+        "been annotated by an earlier run and have no Excel file attached. "
+        "The wells' rows replace their old rows in the plate's results; "
+        "inference galleries go on the wells. Takes exactly one plate ID."
+    ),
 )
 @click.option(
     "--gallery",
@@ -314,6 +327,7 @@ def cli(
     env: str | None,
     config: str | None,
     inference: tuple[str, ...],
+    wells: tuple[str, ...],
     gallery: int,
     batch: int,
     segmentation: bool,
@@ -353,6 +367,8 @@ def cli(
     """  # noqa: D301 - \b is Click's no-rewrap marker
     if track_correct and not track:
         raise click.UsageError("--track-correct requires --track.")
+    if wells and len(ids) != 1:
+        raise click.UsageError("--well takes exactly one plate ID.")
     _apply_environment(
         profile=profile,
         env=env,
@@ -384,6 +400,7 @@ def cli(
         stitch=stitch,
         delete=delete,
         benchmark=benchmark,
+        wells=list(wells) or None,
     )
 
 
@@ -502,6 +519,7 @@ def _run(
     stitch: bool,
     delete: bool,
     benchmark: bool,
+    wells: list[str] | None = None,
 ) -> None:
     """Connect to OMERO and run the pipeline over every requested plate."""
     from omero.gateway import BlitzGateway
@@ -524,6 +542,7 @@ def _run(
                 segmentation_mode=segmentation,
                 stitch_mode=stitch,
                 delete_existing=delete,
+                wells=wells,
             )
             report_path = timer.save_report()
             if benchmark:
@@ -559,6 +578,8 @@ def main() -> None:
 
         run(sys.argv[1:])
         return
+    from omero_utils.message import OmeroError
+
     from omero_screen.stock_models import ModelDownloadError
 
     try:
@@ -572,6 +593,10 @@ def main() -> None:
         sys.exit(e.exit_code)
     except ModelDownloadError as e:
         click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
+    except OmeroError:
+        # Already logged and shown as an error panel (with its location) when
+        # it was raised; a second, raw traceback would only bury it.
         sys.exit(1)
 
 

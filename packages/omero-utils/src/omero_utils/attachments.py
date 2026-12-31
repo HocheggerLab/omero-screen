@@ -7,6 +7,7 @@ It includes functions for parsing Excel and CSV files, attaching figures and tab
 Available functions:
 
 - get_file_attachments(obj, extension): Retrieve file attachments with a specific extension from an OMERO object.
+- get_file_attachment_by_name(obj, name): Retrieve the file attachment with an exact file name from an OMERO object.
 - parse_excel_data(file_ann): Parse Excel data from a file attachment and return a dict of DataFrames.
 - parse_csv_data(file_ann): Parse CSV data from a file attachment and return a DataFrame.
 - attach_excel(conn, obj, dataframes, filename="metadata.xlsx"): Attach an Excel file with given dataframes to an OMERO object.
@@ -60,6 +61,32 @@ def get_file_attachments(
                 matching_files.append(ann)
 
     return matching_files if matching_files else None
+
+
+def get_file_attachment_by_name(
+    obj: BlitzObjectWrapper, name: str
+) -> FileAnnotationWrapper | None:
+    """Retrieve the file attachment whose file name is exactly ``name``.
+
+    Unlike :func:`get_file_attachments`, which matches suffixes (so
+    ``alignment.csv`` also finds ``sample_alignment.csv``), the name must match
+    in full, case-sensitively. If several attachments share the name, the most
+    recently created one (highest annotation id) is returned.
+
+    Args:
+        obj: The OMERO object to search for attachments
+        name: Exact file name, e.g. ``final_data.csv``
+
+    Returns:
+        The matching FileAnnotationWrapper, or None if there is none
+    """
+    matches = [
+        ann
+        for ann in obj.listAnnotations()
+        if isinstance(ann, FileAnnotationWrapper)
+        and ann.getFile().getName() == name
+    ]
+    return max(matches, key=lambda ann: ann.getId()) if matches else None
 
 
 def parse_excel_data(

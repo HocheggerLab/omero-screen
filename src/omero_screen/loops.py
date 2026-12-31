@@ -39,7 +39,7 @@ os.environ.setdefault(
     "TQDM_DISABLE", "1"
 )  # suppress Cellpose tile-level progress bars
 
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from contextlib import contextmanager
 from typing import Any
 
@@ -54,6 +54,7 @@ from omero_utils.attachments import (
     attach_data,
     attach_figure,
     delete_file_attachment,
+    get_file_attachment_by_name,
     get_file_attachments,
     parse_csv_data,
 )
@@ -74,7 +75,6 @@ from omero_utils.stitching import (
     stitch_from_offsets,
 )
 
-from omero_screen.cellcycle_analysis import cellcycle_analysis
 from omero_screen.constants import OmeroScreenNS
 from omero_screen.gallery_figure import create_gallery
 from omero_screen.general_functions import filter_segmentation, scale_img
@@ -86,8 +86,8 @@ from omero_screen.image_analysis import (
     get_nucleus_model,
 )
 from omero_screen.image_classifier import ImageClassifier
-from omero_screen.metadata_parser import strip_role_suffix
 from omero_screen.quality_control import quality_control_fig
+from omero_screen.results import build_result_tables
 from omero_screen.segmentation import (
     SegmentationModel,
     apply_gamma,
@@ -113,6 +113,7 @@ def plate_loop(
     segmentation_mode: bool = False,
     stitch_mode: bool = False,
     delete_existing: bool = False,
+    wells: Sequence[str] | None = None,
 ) -> tuple[
     pd.DataFrame, pd.DataFrame | None, pd.DataFrame, dict[str, Figure] | None
 ]:
@@ -127,6 +128,11 @@ def plate_loop(
             running, forcing a fresh segmentation. Without this, both the
             stitched and per-field paths reuse whatever masks are already
             in the dataset and only recompute the measurements.
+        wells: Run only these wells (``--well``). The existing well
+            annotations are used and no metadata is written; the wells' rows
+            replace their old rows in the plate's results, and the cell-cycle
+            table is recomputed from the merged table. With
+            ``delete_existing`` only these wells' masks are deleted.
 
     Returns:
         Tuple[DataFrame, DataFrame, DataFrame, Dict]: Three DataFrames containing the final data and quality control data;
@@ -137,7 +143,8 @@ def plate_loop(
 
     with bench.stage("metadata_parsing"):
         metadata = MetadataParser(conn, plate_id)
-        metadata.manage_metadata()
+        metadata.manage_metadata(wells=wells)
+    selected_wells = metadata.selected_wells
     logger.debug("Channel Metadata: {}", metadata.channel_data)
 
     # Validate cell line required for segmentation model
@@ -158,6 +165,7 @@ def plate_loop(
             segmentation_mode=segmentation_mode,
             delete_existing=delete_existing,
         ),
+        well_positions=selected_wells,
     )
 
     dataset_id = PlateDataset(conn, plate_id).dataset_id
@@ -166,11 +174,24 @@ def plate_loop(
         # Clear the slate once per plate rather than per well, so both the
         # stitched and per-field paths simply find nothing to reuse. This
         # also removes duplicate masks accumulated by older runs.
-        logger.info(
-            f"--delete: removing existing segmentation masks for plate {plate_id}"
-        )
-        with bench.stage("delete_masks"):
-            delete_masks(conn, dataset_id)
+        if selected_wells is None:
+            logger.info(
+                f"--delete: removing existing segmentation masks for plate {plate_id}"
+            )
+            with bench.stage("delete_masks"):
+                delete_masks(conn, dataset_id)
+        else:
+            logger.info(
+                f"--delete: removing existing segmentation masks for wells "
+                f"{', '.join(selected_wells)}"
+            )
+            image_ids = {
+                sample.getImage().getId()
+                for well in _plate_wells(conn, plate_id, selected_wells)
+                for sample in well.listChildren()
+            }
+            with bench.stage("delete_masks"):
+                delete_masks(conn, dataset_id, image_ids=image_ids)
 
     with bench.stage("flatfield_correction"):
         flatfield_dict = flatfieldcorr(conn, metadata, dataset_id)
@@ -184,6 +205,7 @@ def plate_loop(
         flatfield_dict,
         segmentation_mode,
         stitch_mode=stitch_mode,
+        wells=selected_wells,
     )
     if segmentation_mode:
         logger.info("Segmentation complete")
@@ -198,60 +220,38 @@ def plate_loop(
     )
     logger.debug("Final data columns: {}", df_final.columns)
 
-    # check conditions for cell cycle analysis
-    logger.info("Performing cell cycle analysis")
-    keys = metadata.channel_data.keys()
-
+    old_final, old_quality = (
+        _download_plate_results(conn, plate_id, selected_wells)
+        if selected_wells is not None
+        else (None, None)
+    )
     with bench.stage("cell_cycle_analysis"):
-        if "EdU" in keys:
-            try:
-                H3 = "H3P" in keys
-                cyto = "cell" in metadata.channel_roles
-                # Token used in the feature column names for the segmented nucleus
-                # channel; matches the rule applied by image_analysis when building
-                # ``integrated_int_{token}`` / ``intensity_mean_{token}_nucleus``.
-                nucleus_channel = strip_role_suffix(
-                    metadata.channel_roles["nucleus"]
-                )
-
-                if H3 and cyto:
-                    df_final_cc = cellcycle_analysis(
-                        df_final,
-                        H3=True,
-                        cyto=True,
-                        nucleus_channel=nucleus_channel,
-                    )
-                elif H3:
-                    df_final_cc = cellcycle_analysis(
-                        df_final, H3=True, nucleus_channel=nucleus_channel
-                    )
-                elif not cyto:
-                    df_final_cc = cellcycle_analysis(
-                        df_final, cyto=False, nucleus_channel=nucleus_channel
-                    )
-                else:
-                    df_final_cc = cellcycle_analysis(
-                        df_final, nucleus_channel=nucleus_channel
-                    )
-                wells = list(
-                    conn.getObject("Plate", metadata.plate_id).listChildren()
-                )
-                _add_welldata(conn, wells, df_final_cc)
-            except KeyError as e:
-                logger.error(
-                    f"Cell cycle analysis failed — missing column: {e}. This usually means a required channel (EdU, H3P, or DAPI) is missing or misspelled in the metadata."
-                )
-                df_final_cc = None
-            except Exception as e:  # noqa: BLE001
-                logger.error(
-                    f"Cell cycle analysis failed with unexpected error: {e}. Check the log file for details."
-                )
-                logger.opt(exception=True).debug(
-                    "Cell cycle analysis traceback:"
-                )
-                df_final_cc = None
-        else:
-            df_final_cc = None
+        tables = build_result_tables(
+            df_final,
+            df_quality_control,
+            metadata.channel_data,
+            metadata.channel_roles,
+            units=selected_wells or (),
+            old_final=old_final,
+            old_quality=old_quality,
+        )
+    df_final, df_final_cc, df_quality_control = (
+        tables.final,
+        tables.final_cc,
+        tables.quality,
+    )
+    if df_final_cc is not None:
+        # QC figures for the processed wells only: unlisted and Empty wells
+        # have no rows, and a --well run leaves the other wells' figures.
+        _add_welldata(
+            conn,
+            _plate_wells(
+                conn,
+                metadata.plate_id,
+                selected_wells or metadata.well_data["Well"],
+            ),
+            df_final_cc,
+        )
 
     with bench.stage("save_results"):
         _save_results(
@@ -261,9 +261,10 @@ def plate_loop(
             df_quality_control,
             dict_gallery,
             metadata,
+            galleries_on_plate=selected_wells is None,
         )
     _remove_intermediate_well_results(
-        conn, list(conn.getObject("Plate", metadata.plate_id).listChildren())
+        conn, _plate_wells(conn, metadata.plate_id, selected_wells)
     )
     return df_final, df_final_cc, df_quality_control, dict_gallery
 
@@ -278,6 +279,47 @@ def _print_device_info() -> None:
     logger.info(f"Using Cellpose with {str(omero_screen.torch.get_device())}")
 
 
+def _plate_wells(
+    conn: BlitzGateway, plate_id: int, positions: Sequence[str] | None = None
+) -> list[WellWrapper]:
+    """The plate's wells, or only those at ``positions`` (a ``--well`` run)."""
+    wells = list(conn.getObject("Plate", plate_id).listChildren())
+    if positions is None:
+        return wells
+    wanted = set(positions)
+    return [well for well in wells if well.getWellPos() in wanted]
+
+
+def _download_plate_results(
+    conn: BlitzGateway, plate_id: int, positions: Sequence[str]
+) -> tuple[pd.DataFrame | None, pd.DataFrame | None]:
+    """Download the plate's ``final_data.csv`` and ``quality_ctr.csv``.
+
+    Used by a ``--well`` run before merging its rows in. Files are found by
+    exact name. If the plate has results, a WARNING is logged when they come
+    from another pipeline version.
+
+    Returns:
+        The two tables; None for a table the plate does not have.
+    """
+    from omero_screen.provenance import warn_if_results_from_other_version
+
+    plate = conn.getObject("Plate", plate_id)
+    final_ann = get_file_attachment_by_name(plate, "final_data.csv")
+    quality_ann = get_file_attachment_by_name(plate, "quality_ctr.csv")
+    if final_ann is None:
+        logger.info(
+            f"Plate {plate_id} has no results yet; the results of wells "
+            f"{', '.join(positions)} become the plate's results."
+        )
+        return None, None
+    warn_if_results_from_other_version(conn, plate_id)
+    return (
+        parse_csv_data(final_ann),
+        parse_csv_data(quality_ann) if quality_ann else None,
+    )
+
+
 def process_wells(
     conn: BlitzGateway,
     metadata: MetadataParser,
@@ -285,6 +327,7 @@ def process_wells(
     flatfield_dict: dict[str, npt.NDArray[Any]],
     segmentation_mode: bool = False,
     stitch_mode: bool = False,
+    wells: Sequence[str] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, Figure] | None]:
     """Process the wells of the plate.
 
@@ -295,6 +338,9 @@ def process_wells(
         flatfield_dict: Dictionary containing flatfield correction data
         segmentation_mode: Only perform image segmentation
         stitch_mode: Run stitched-well segmentation instead of per-field
+        wells: Process only these well positions (a ``--well`` run). Their
+            inference galleries are attached to each well, not returned.
+
     Returns:
         Two DataFrames containing the final data and quality control data; dictionary of
         matplotlib figures of the inference gallery keyed by class (can be None)
@@ -351,12 +397,12 @@ def process_wells(
             )
 
     border = int(os.getenv("OMERO_SCREEN_CLEAR_BORDER", "5"))
-    wells = list(conn.getObject("Plate", metadata.plate_id).listChildren())
-    get_benchmark().set_well_count(len(wells))
+    plate_wells = _plate_wells(conn, metadata.plate_id, wells)
+    get_benchmark().set_well_count(len(plate_wells))
 
     # Pre-filter to non-empty wells so the progress bar total is accurate
     non_empty_wells = []
-    for well in wells:
+    for well in plate_wells:
         ann_lower = {
             k.lower(): v
             for k, v in parse_annotations(
@@ -412,27 +458,77 @@ def process_wells(
                 )
                 if not segmentation_mode:
                     _save_well_results(conn, well, well_data, well_quality)
+                if wells is not None and not segmentation_mode:
+                    # A --well run keeps each well's galleries on the well,
+                    # replacing the old ones (removed also without inference,
+                    # as a full run does on the plate: the class column they
+                    # illustrate is gone).
+                    _attach_well_galleries(
+                        conn,
+                        well,
+                        _build_galleries(image_classifier, gallery_width)
+                        if image_classifier is not None
+                        else None,
+                    )
+                    if image_classifier is not None:
+                        _reset_galleries(image_classifier)
             df_final = pd.concat([df_final, well_data])
             df_quality_control = pd.concat([df_quality_control, well_quality])
 
     # Create and save galleries after the loop
     dict_gallery = None
-    if image_classifier is not None and gallery_width:
-        logger.info("Generating gallery images")
-        dict_gallery = {}
-        for cls in image_classifier:
-            prefix = cls.class_name + "_"
-            for predicted_class, data in cls.gallery_dict.items():
-                selected_images, total = data
-                if selected_images:
-                    dict_gallery[prefix + predicted_class] = create_gallery(
-                        selected_images, gallery_width
-                    )
-                    logger.info(
-                        f"Gallery created for '{cls.class_name}/{predicted_class}': {len(selected_images):d}/{total:d}"
-                    )
+    if wells is None and image_classifier is not None:
+        dict_gallery = _build_galleries(image_classifier, gallery_width)
 
     return df_final, df_quality_control, dict_gallery
+
+
+def _build_galleries(
+    image_classifier: list[ImageClassifier], gallery_width: int
+) -> dict[str, Figure] | None:
+    """Build the inference galleries, keyed ``<model>_<class>``.
+
+    Returns None when galleries are switched off (``gallery_width`` 0).
+    """
+    if not gallery_width:
+        return None
+    logger.info("Generating gallery images")
+    dict_gallery: dict[str, Figure] = {}
+    for cls in image_classifier:
+        prefix = cls.class_name + "_"
+        for predicted_class, data in cls.gallery_dict.items():
+            selected_images, total = data
+            if selected_images:
+                dict_gallery[prefix + predicted_class] = create_gallery(
+                    selected_images, gallery_width
+                )
+                logger.info(
+                    f"Gallery created for '{cls.class_name}/{predicted_class}': {len(selected_images):d}/{total:d}"
+                )
+    return dict_gallery
+
+
+def _reset_galleries(image_classifier: list[ImageClassifier]) -> None:
+    """Empty the classifiers' gallery samples, so the next well starts afresh."""
+    for cls in image_classifier:
+        cls.gallery_dict = {key: [[], 0] for key in cls.gallery_dict}
+
+
+def _attach_well_galleries(
+    conn: BlitzGateway,
+    well: WellWrapper,
+    dict_gallery: dict[str, Figure] | None,
+) -> None:
+    """Replace a well's inference galleries (``inference_<class>.png``).
+
+    The old galleries are always removed; ``dict_gallery`` None (no
+    inference, or galleries switched off) attaches none.
+    """
+    delete_file_attachment(
+        conn, well, starts_with=INFERENCE_GALLERY_PREFIX, ends_with=".png"
+    )
+    for cat, fig in (dict_gallery or {}).items():
+        attach_figure(conn, fig, well, f"{INFERENCE_GALLERY_PREFIX}{cat}")
 
 
 def _create_classifier(
@@ -1717,6 +1813,7 @@ def _save_results(
     df_quality_control: pd.DataFrame,
     dict_gallery: dict[str, Figure] | None,
     metadata: MetadataParser,
+    galleries_on_plate: bool = True,
 ) -> None:
     """Save the results to OMERO.
 
@@ -1727,6 +1824,9 @@ def _save_results(
         df_quality_control: DataFrame containing quality control data
         dict_gallery: Dictionary of inference galleries as matplotlib.figure.Figure (or None)
         metadata: Plate metadata
+        galleries_on_plate: Replace the plate's inference galleries. False
+            for a ``--well`` run, whose galleries go on the wells and which
+            must leave the plate's galleries alone.
     """
     # Note: Retrieve a new (updated) plate object after all steps that modify the plate
 
@@ -1738,12 +1838,13 @@ def _save_results(
         conn.getObject("Plate", metadata.plate_id),
         names=PLATE_RESULT_FILES,
     )
-    delete_file_attachment(
-        conn,
-        conn.getObject("Plate", metadata.plate_id),
-        starts_with=INFERENCE_GALLERY_PREFIX,
-        ends_with=".png",
-    )
+    if galleries_on_plate:
+        delete_file_attachment(
+            conn,
+            conn.getObject("Plate", metadata.plate_id),
+            starts_with=INFERENCE_GALLERY_PREFIX,
+            ends_with=".png",
+        )
 
     logger.info("Saving results to OMERO")
     # load cell cycle data
@@ -1778,7 +1879,7 @@ def _save_results(
         "quality_ctr",
     )
     # load inference gallery
-    if dict_gallery is not None:
+    if galleries_on_plate and dict_gallery is not None:
         for cat, fig in dict_gallery.items():
             attach_figure(
                 conn,

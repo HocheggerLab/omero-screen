@@ -13,6 +13,7 @@ If no valid metadata is found, the program exits with an error.
 
 import re
 from collections import Counter
+from collections.abc import Sequence
 from typing import Any
 
 from loguru import logger
@@ -181,6 +182,19 @@ def _normalize_cell_line_key(annotation: dict[str, Any]) -> dict[str, Any]:
 
 
 # --------------------Metadata Parser--------------------
+def normalise_well_position(well: str) -> str:
+    """Normalise a well position to OMERO's ``getWellPos`` form.
+
+    ``a1``, ``A01`` and `` A1 `` all become ``A1``. A string that is not a
+    row letter followed by a column number is returned stripped and
+    upper-cased, so the caller's "not on plate" check reports it as given.
+    """
+    well = well.strip().upper()
+    if match := re.fullmatch(r"([A-Z]+)0*(\d+)", well):
+        return f"{match[1]}{match[2]}"
+    return well
+
+
 class MetadataParser:
     """Parses and manages channel and well metadata for an OMERO plate.
 
@@ -216,6 +230,8 @@ class MetadataParser:
         self.well_data: dict[str, Any] = {}
         self.pixel_size: float = 0
         self._empty_well_positions: list[str] = []
+        #: Normalised well positions of a ``--well`` run; None for the full plate.
+        self.selected_wells: list[str] | None = None
 
     def _check_plate(self) -> None:
         """Validate the OMERO plate object for the given plate ID.
@@ -233,7 +249,7 @@ class MetadataParser:
             SUCCESS_STYLE, f"Found plate with id {self.plate_id}", logger
         )
 
-    def manage_metadata(self) -> None:
+    def manage_metadata(self, wells: Sequence[str] | None = None) -> None:
         """Parse, validate, and apply metadata for the OMERO plate.
 
         This method orchestrates the metadata management workflow:
@@ -242,9 +258,33 @@ class MetadataParser:
         - Retrieves pixel size information from the first image.
         - If an Excel file was used, applies channel and well annotations to the plate and deletes the Excel file.
         - Logs the outcome of the metadata management process.
+
+        Args:
+            wells: Well positions of a ``--well`` run (e.g. ``["A1", "B12"]``).
+                Such a run reads the existing annotations and writes no
+                metadata, so an attached Excel file is an error: the sheet
+                would rewrite the whole plate's metadata. Every well must be
+                on the plate and annotated (not ``Empty``). The normalised
+                positions are stored in :attr:`selected_wells`.
+
+        Raises:
+            MetadataValidationError: For a ``--well`` run on a plate with an
+                Excel file attached, or with a well that is missing or has no
+                metadata.
         """
+        if wells is not None and self._check_excel_file():
+            raise MetadataValidationError(
+                f"An Excel metadata file is attached to plate {self.plate_id}. "
+                "A --well run reads the existing well annotations and cannot "
+                "apply it, because the sheet would rewrite the metadata of the "
+                "whole plate. Run the full plate to apply the sheet, or remove "
+                "the Excel file.",
+                logger,
+            )
         self._parse_metadata()  # checks for excel file or well data and pulls channel and well data into self.channel_data and self.well_data dictionaries
         self._validate_metadata()
+        if wells is not None:
+            self.selected_wells = self._check_selected_wells(wells)
         self._get_pixel_size()
         if self.excel_file:  # if excel file is found, add channel and well annotations to plate and delete excel file
             self._add_channel_annotations(self.channel_data)
@@ -727,43 +767,43 @@ class MetadataParser:
         return errors
 
     def _validate_well_positions(self) -> list[str]:
-        """Check that well positions in metadata match the actual wells in the plate.
+        """Check the well positions in the metadata against the plate's wells.
 
-        Compares the well positions listed in the metadata with those present in the plate.
-        Returns a list of error messages for any missing or extra wells.
+        A partial layout is allowed: plate wells that the metadata does not
+        list are skipped like ``Empty`` wells, with a WARNING naming them so a
+        forgotten row is visible. A listed well that is not on the plate, or a
+        well listed twice, is an error.
 
         Returns:
             list[str]: A list of error messages. The list is empty if no errors are found.
         """
         errors = []
         # Get actual well positions from the plate, excluding Empty wells
-        actual_wells = [
+        actual_wells = {
             well.getWellPos()
             for well in self._get_plate().listChildren()
             if well.getWellPos() not in self._empty_well_positions
-        ]
-
-        # Get well positions from metadata
+        }
         metadata_wells = self.well_data["Well"]
+        logger.debug(f"Actual wells: {actual_wells}")
+        logger.debug(f"Metadata wells: {set(metadata_wells)}")
 
-        # Check for missing and extra wells
-        s1 = set(actual_wells)
-        logger.debug(f"Actual wells: {s1}")
-        s2 = set(metadata_wells)
-        logger.debug(f"Metadata wells: {s2}")
-        if s1 != s2:
-            missing_wells = s1 - s2
-            extra_wells = s2 - s1
-            if len(missing_wells):
-                errors.append(
-                    f"Missing wells in metadata: {', '.join(sorted(missing_wells))}"
-                )
-            if len(extra_wells):
-                errors.append(
-                    f"Extra wells in metadata: {', '.join(sorted(extra_wells))}"
-                )
+        if duplicates := {
+            w for w in metadata_wells if metadata_wells.count(w) > 1
+        }:
+            errors.append(
+                f"Duplicate wells in metadata: {', '.join(sorted(duplicates))}"
+            )
+        if extra_wells := set(metadata_wells) - actual_wells:
+            errors.append(
+                f"Extra wells in metadata: {', '.join(sorted(extra_wells))}"
+            )
+        if unlisted := actual_wells - set(metadata_wells):
+            logger.warning(
+                f"Wells not listed in the metadata are skipped: "
+                f"{', '.join(sorted(unlisted))}"
+            )
 
-        # Here the plate wells and the metadata have the same well position names.
         # The order does not matter as the dictionary list under 'Well' is used to index
         # into the well values for each key (see method: well_conditions)
 
@@ -842,6 +882,47 @@ class MetadataParser:
             logger,
         )
         self.pixel_size = pixel_size_x
+
+    def _check_selected_wells(self, wells: Sequence[str]) -> list[str]:
+        """Normalise the wells of a ``--well`` run and check they can be run.
+
+        Args:
+            wells: Well positions as given on the command line.
+
+        Returns:
+            The normalised positions (``a01`` -> ``A1``), duplicates removed,
+            in the order given.
+
+        Raises:
+            MetadataValidationError: If a well is not on the plate, or has no
+                metadata (unannotated or ``Empty``).
+        """
+        selected = list(
+            dict.fromkeys(normalise_well_position(w) for w in wells)
+        )
+        if not selected:
+            raise MetadataValidationError("No wells given for --well", logger)
+        on_plate = {w.getWellPos() for w in self._get_plate().listChildren()}
+        errors = []
+        if missing := [w for w in selected if w not in on_plate]:
+            errors.append(
+                f"Wells not on plate {self.plate_id}: {', '.join(missing)}"
+            )
+        if unannotated := [
+            w
+            for w in selected
+            if w in on_plate and w not in self.well_data["Well"]
+        ]:
+            errors.append(
+                f"Wells without metadata (unannotated or Empty): "
+                f"{', '.join(unannotated)}"
+            )
+        if errors:
+            raise MetadataValidationError("; ".join(errors), logger)
+        logger.info(
+            f"--well run on plate {self.plate_id}: {', '.join(selected)}"
+        )
+        return selected
 
     def well_conditions(self, well_id: str) -> dict[str, Any]:
         """Get the conditions for the specified well position (e.g. A1).
